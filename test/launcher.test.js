@@ -19,7 +19,7 @@ import { clearCatalogCache } from '../src/openrouter.js';
 import { eyesRun } from '../src/run.js';
 import { eyesStats } from '../src/stats.js';
 import { launcherProxyPlan, restartStdio, switchOnInProcess } from '../src/stdio-proxy.js';
-import { CLI_ARGS, isolatedEnv, tmpDir } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, nodeHasEnvProxy, tmpDir } from './helpers.js';
 
 const PLACEHOLDER_KEY = '${user_config.openrouter_key}';
 
@@ -60,7 +60,12 @@ test('eyes_run and eyes_stats never send a placeholder key to OpenRouter', async
 
 // ---- the proxy of a stdio server ----
 
-test('Node itself refuses to start with HTTPS_PROXY set to an unfilled placeholder; an empty value goes direct', { skip: !/^(2[3-9]|22\.(2[1-9]|[3-9]\d))/.test(process.versions.node) && 'needs Node with NODE_USE_ENV_PROXY' }, () => {
+test('nodeHasEnvProxy: 22.x from 22.21, any major from 23', () => {
+  for (const v of ['22.21.0', '22.22.1', '23.0.0', '24.5.0', '26.13.1', '30.0.0', '100.1.0']) assert.equal(nodeHasEnvProxy(v), true, v);
+  for (const v of ['20.19.0', '22.17.0', '22.20.9', '22.3.0']) assert.equal(nodeHasEnvProxy(v), false, v);
+});
+
+test('Node itself refuses to start with HTTPS_PROXY set to an unfilled placeholder; an empty value goes direct', { skip: !nodeHasEnvProxy() && 'needs Node with NODE_USE_ENV_PROXY' }, () => {
   const base = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_USE_ENV_PROXY: '1' };
   const bad = spawnSync(process.execPath, ['-e', 'console.log("started")'], { env: { ...base, HTTPS_PROXY: '${user_config.https_proxy}' }, encoding: 'utf8' });
   assert.notEqual(bad.status, 0);

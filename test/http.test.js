@@ -58,7 +58,7 @@ function raw(port, p, { host, origin, body = INIT } = {}) {
     const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers }, (res) => {
       let text = '';
       res.on('data', (c) => (text += c));
-      res.on('end', () => resolve({ status: res.statusCode, text }));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
     });
     req.on('error', reject);
     req.end(JSON.stringify(body));
@@ -69,7 +69,7 @@ async function rpc(p, body, headers = {}) {
   const res = await fetch(base + p, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
-    body: JSON.stringify(body),
+    body: typeof body === 'string' ? body : JSON.stringify(body),
   });
   const text = await res.text();
   let json = null;
@@ -191,9 +191,122 @@ test('a request body over 1 MiB → 413 before MCP, in both eras', async () => {
   const big = 'x'.repeat(MAX_REQUEST_BODY_BYTES + 1);
   const legacy = await rpc('/mcp', { ...INIT, params: { ...INIT.params, pad: big } }, { authorization: `Bearer ${TOKEN}` });
   assert.equal(legacy.status, 413);
+  assert.equal(legacy.json.error.code, -32000);
+  assert.match(legacy.json.error.message, /must not exceed 1048576 bytes/);
   const call = modern(20, 'tools/call', { name: 'eyes_stats', arguments: {} });
   const r = await rpc(`/private_${TOKEN}/mcp`, { ...call.body, params: { ...call.body.params, pad: big } }, call.headers);
   assert.equal(r.status, 413);
+  const port = server.address().port;
+  const viaRaw = await raw(port, `/private_${TOKEN}/mcp`, { body: { ...INIT, params: { ...INIT.params, pad: big } } });
+  assert.equal(viaRaw.status, 413);
+  assert.equal(viaRaw.headers.connection, 'close');
+});
+
+test('50 oversized requests in a row: every one gets the 413, none a reset', async () => {
+  const body = JSON.stringify({ ...INIT, params: { ...INIT.params, pad: 'x'.repeat(MAX_REQUEST_BODY_BYTES) } });
+  const statuses = [];
+  for (let i = 0; i < 50; i++) {
+    const res = await fetch(`${base}/private_${TOKEN}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body,
+    });
+    await res.text();
+    statuses.push(res.status);
+  }
+  assert.deepEqual(statuses, Array(50).fill(413));
+});
+
+// No body is sent at all: a server waiting for it would never answer (the test times out).
+test('Content-Length far over the limit → 413 at once, the body is not waited for', { timeout: 30000 }, async () => {
+  const port = server.address().port;
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: `/private_${TOKEN}/mcp`,
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': String(64 * 1024 * 1024) },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      },
+    );
+    req.on('error', reject);
+    req.flushHeaders();
+  });
+  assert.equal(status, 413);
+});
+
+test('invalid JSON → 400 JSON-RPC parse error; requests without a body still reach the SDK', async () => {
+  const p = `${base}/private_${TOKEN}/mcp`;
+  const accept = 'application/json, text/event-stream';
+  const bad = await fetch(p, { method: 'POST', headers: { 'content-type': 'application/json', accept }, body: '{"jsonrpc":' });
+  assert.equal(bad.status, 400);
+  const json = await bad.json();
+  assert.equal(json.error.code, -32700);
+  assert.equal(json.id, null);
+  const plain = await fetch(p, { method: 'POST', headers: { 'content-type': 'text/plain', accept }, body: '{}' });
+  assert.equal(plain.status, 415, 'a non-JSON Content-Type is still the SDK 415');
+  const del = await fetch(p, { method: 'DELETE', headers: { accept } });
+  assert.equal(del.status, 405);
+  const get = await fetch(p, { method: 'GET', headers: { accept } });
+  assert.equal(get.status, 405);
+});
+
+// A refused request declares a body far over the limit but sends under 64 KiB of it:
+// the server answers without reading, and the client is not left writing into a
+// connection the kernel may reset (macOS).
+test('a refused request (404 / 401) never has its body read', async () => {
+  const touched = [];
+  const handler = createHttpHandler(ctx, { token: TOKEN, host: '127.0.0.1' });
+  const spy = http.createServer((req, res) => {
+    let read = false;
+    for (const name of ['on', 'once', 'addListener', 'prependListener']) {
+      const orig = req[name];
+      req[name] = function (ev, ...rest) {
+        if (ev === 'data' || ev === 'readable') read = true;
+        return orig.call(this, ev, ...rest);
+      };
+    }
+    const origRead = req.read;
+    req.read = function (...a) {
+      read = true;
+      return origRead.apply(this, a);
+    };
+    res.once('finish', () => touched.push(read));
+    return handler(req, res);
+  });
+  await new Promise((r) => spy.listen(0, '127.0.0.1', r));
+  try {
+    const port = spy.address().port;
+    const declared = String(64 * MAX_REQUEST_BODY_BYTES);
+    const sent = 'x'.repeat(16 * 1024);
+    // Resolves with the status; the request stays open (its body is incomplete) and is destroyed then.
+    const refused = (p, headers = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port, path: p, method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': declared, ...headers } },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+            req.destroy();
+          },
+        );
+        req.on('error', (e) => (e.code === 'ECONNRESET' ? undefined : reject(e)));
+        req.write(sent);
+      });
+    assert.equal(await refused('/private_nope/mcp'), 404);
+    assert.equal(await refused('/mcp'), 404);
+    assert.equal(await refused('/mcp', { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' }), 401);
+    const ok = await raw(port, `/private_${TOKEN}/mcp`);
+    assert.equal(ok.status, 200, 'an authorized request is read: the spy sees it');
+    assert.deepEqual(touched, [false, false, false, true]);
+  } finally {
+    await new Promise((r) => spy.close(r));
+  }
 });
 
 test('tool arguments over 2000 elements are refused before the handler, in both eras', async () => {
@@ -236,14 +349,54 @@ test('non-local bind: no Host/Origin checks, the token alone protects', async ()
   assert.equal(isLocalBind('192.0.2.10'), false);
 });
 
-test('neither the token nor the request path is ever logged', async () => {
+// The lines logged while `send` runs. A line is written before its answer, so it is
+// in place once the response has arrived.
+async function linesOf(send) {
+  const from = logs.length;
+  await send();
+  return logs.slice(from);
+}
+
+test('every answer >= 400 but 404 is logged once: method, status, reason, JSON-RPC method, MCP-Protocol-Version', async () => {
+  const p = `/private_${TOKEN}/mcp`;
+  const port = server.address().port;
+  const sdk400 = await linesOf(async () => {
+    const r = await rpc(p, { jsonrpc: '2.0', id: 30, method: 'tools/list', params: {} }, { 'mcp-protocol-version': '1999-01-01' });
+    assert.equal(r.status, 400, r.text);
+  });
+  assert.equal(sdk400.length, 1, sdk400.join('\n'));
+  assert.match(sdk400[0], /^cheap-eyes: http POST 400 \(.*[Uu]nsupported protocol version.*\) rpc tools\/list MCP-Protocol-Version 1999-01-01$/);
+
+  const big = modern(31, 'tools/call', { name: 'eyes_stats', arguments: { pad: 'q'.repeat(MAX_REQUEST_BODY_BYTES + 1) } });
+  assert.deepEqual(
+    await linesOf(async () => assert.equal((await rpc(p, big.body, big.headers)).status, 413)),
+    ['cheap-eyes: http POST 413 (request body over 1048576 bytes) MCP-Protocol-Version 2026-07-28'],
+  );
+  assert.deepEqual(await linesOf(() => rpc(p, '{not json')), ['cheap-eyes: http POST 400 (invalid JSON)']);
+  for (const p404 of ['/private_nope/mcp', '/', '/.well-known/oauth-authorization-server']) {
+    assert.deepEqual(await linesOf(async () => assert.equal((await rpc(p404, INIT)).status, 404)), [], `a 404 is not logged: ${p404}`);
+  }
+  assert.deepEqual(await linesOf(async () => assert.equal((await rpc('/mcp', INIT)).status, 404)), [], 'a 404 without credentials is not logged');
+  assert.deepEqual(await linesOf(() => rpc('/mcp', INIT, { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' })), ['cheap-eyes: http POST 401 (wrong bearer token)']);
+  assert.deepEqual(await linesOf(() => raw(port, p, { host: 'evil.example.com' })), ['cheap-eyes: http POST 403 (Host not local)']);
+  assert.deepEqual(await linesOf(() => raw(port, p, { origin: 'https://evil.example.com' })), ['cheap-eyes: http POST 403 (Origin not local)']);
+  assert.deepEqual(await linesOf(async () => assert.equal((await rpc(p, INIT)).status, 200)), [], 'a 200 is not logged');
+});
+
+test('neither the token, the request path nor the body is ever logged', async () => {
   await rpc('/mcp', INIT, { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' });
   await rpc(`/private_${TOKEN}/mcp`, INIT);
-  assert.ok(logs.length > 0, 'something was logged (the 401)');
+  const echoed = await linesOf(() =>
+    rpc(`/private_${TOKEN}/mcp`, { jsonrpc: '2.0', id: 40, method: `x-${TOKEN}`, params: { secret: 'FAKE-body-secret' } }, { 'mcp-protocol-version': '1999-01-01' }),
+  );
+  assert.equal(echoed.length, 1);
+  assert.match(echoed[0], / rpc x-\[token\] /, 'a token inside a logged value is replaced');
   for (const l of logs) {
     assert.ok(!l.includes(TOKEN), l);
     assert.ok(!l.includes('private_'), l);
     assert.ok(!l.includes('FAKE-wrong'), l);
+    assert.ok(!l.includes('FAKE-body-secret'), l);
+    assert.ok(!l.includes('qqqq'), l);
   }
 });
 

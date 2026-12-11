@@ -48,7 +48,9 @@ Claude Code: `claude mcp add --scope user --transport http cheap-eyes https://<h
 Without `--scope user`, Claude Code adds the server for the current folder only.
 Clients that can send headers may use `https://<host>/mcp` with an `Authorization`
 header carrying the bearer token instead. A wrong path gets a bare 404; a wrong bearer
-token gets 401.
+token gets 401. Every answer with status 400 or above, except 404, is one line in the
+app log (method, status, reason; never the token, the path or the body): see
+[troubleshooting](https://github.com/st412m/cheap-eyes/blob/main/docs/troubleshooting.md#http-error-lines-in-the-log).
 
 The app maps `/share` and `/media` read-write (the map is static); what the server may
 write is decided by `export_dir` alone. It does not map the Home Assistant config

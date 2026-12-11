@@ -18,7 +18,7 @@ import { eyesResult } from '../src/result-tool.js';
 import { pruneResults, readCheck } from '../src/results.js';
 import { eyesRun } from '../src/run.js';
 import { VERSION } from '../src/version.js';
-import { tmpDir } from './helpers.js';
+import { nodeHasEnvProxy, tmpDir } from './helpers.js';
 
 const FX = path.join(import.meta.dirname, 'fixtures', 'formats');
 const KEY = 'sk-' + 'or-v1-FAKE0000000000000000000000000000000000000000000000000000';
@@ -303,7 +303,7 @@ test('guarded lookup honours options.all and family, and refuses when any addres
   assert.equal(err.code, 'ECHEAPEYES_BLOCKED');
 });
 
-test('proxy: with NODE_USE_ENV_PROXY the request goes to the proxy; a local name check stays best effort', async () => {
+test('proxy: with NODE_USE_ENV_PROXY the request goes to the proxy; a local name check stays best effort', { skip: !nodeHasEnvProxy() && 'needs Node with NODE_USE_ENV_PROXY' }, async () => {
   const proxy = await server((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end(`via proxy: ${req.url}\n`);

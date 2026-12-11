@@ -140,7 +140,21 @@ With `write_roots` empty (the default) the server writes nowhere outside its
 - A wrong bearer token gets 401.
 - The token is printed once when it is generated and by `cheap-eyes token`; never in
   request logs, errors or results. The request path is never logged.
-- A request body over 1 MiB gets 413 before it is parsed.
+- Request limits. The body of a request that passed the token check (and, on a
+  loopback bind, the `Host`/`Origin` checks) is read by the server, at most 1 MiB, and
+  parsed before MCP sees it; the body of a refused request (404, 401, 403) is never
+  read. So a client sending a large body without the token may see the connection
+  closed instead of the 404 or 401, and one whose large body is refused by the
+  `Host`/`Origin` check may see it closed instead of the 403. A larger body gets 413
+  with `Connection: close`: the server reads and discards up to 4 MiB more for at most
+  5 seconds, so the client receives the 413 instead of a connection reset, then closes
+  the connection. A `Content-Length` over 5 MiB is refused at once, without reading. A
+  body that is not valid JSON gets 400 with a JSON-RPC parse error.
+- Every answer with status 400 or above except 404 is logged as one line: HTTP method,
+  status, short reason, the JSON-RPC method and the `MCP-Protocol-Version` header when
+  known. Never the token, the path or the body. A 404 (wrong path, `/.well-known/*`) is
+  not logged: a public server gets scanner traffic. See
+  [troubleshooting](troubleshooting.md#http-error-lines-in-the-log).
 - Tool arguments with more than 2000 array elements and object members in total are
   refused before validation (over stdio too).
 - On the default loopback bind the server also checks the `Host` and `Origin`

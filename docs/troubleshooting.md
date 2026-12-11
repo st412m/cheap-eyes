@@ -122,6 +122,33 @@ so the client never learns that a token exists. Check that the URL is exactly
 `https://<host>/private_<token>/mcp`; `cheap-eyes token` prints the path in force. A
 wrong bearer token on `/mcp` gets 401 instead. See [HTTP mode](security.md#http-mode).
 
+## HTTP error lines in the log
+
+`serve --http` (and the Home Assistant app) writes one line to stderr for every answer
+with status 400 or above, except 404:
+
+```text
+cheap-eyes: http POST 400 (Bad Request: Unsupported protocol version: 1999-01-01 (supported versions: ...)) rpc tools/list MCP-Protocol-Version 1999-01-01
+```
+
+The HTTP method and status, the reason in brackets, then `rpc <method>` when the body
+was parsed and `MCP-Protocol-Version <value>` when the client sent that header. The
+token, the request path and the body are never logged.
+
+A 404 (wrong path, no credentials, `/.well-known/*`) leaves no line: a server on a
+public port gets scanner traffic. A connector that gets 404 with nothing in the log has
+a wrong URL: see [The connector gets 404](#the-connector-gets-404).
+
+| Line | Meaning |
+|---|---|
+| `401 (wrong bearer token)` | An `Authorization` header was sent to `/mcp` with a wrong token. |
+| `403 (Host not local)`, `403 (Origin not local)` | Loopback bind only: the request came with a foreign `Host` or `Origin` header, for example from a reverse proxy that passes the public host name. See [HTTP mode](security.md#http-mode) for the binds. |
+| `413 (request body over 1048576 bytes)` | The request body was over 1 MiB: the client sent very large tool arguments. |
+| `400 (invalid JSON)` | The body was not valid JSON. |
+| `400`, `406`, `415` with an SDK message | The MCP SDK refused the request: an unsupported protocol version, headers that disagree with the body, a missing `Accept` or a wrong `Content-Type`. The message names which; the client or its version is the usual cause. |
+| `405 (Method not allowed.)` | A `GET` or `DELETE`: the server is stateless and offers no session stream. A client takes 405 as "not offered" and goes on with `POST`. |
+| `500 (failed: ...)` or a 500 with an SDK message | An internal error; the reason names the error class or the SDK message. Please report it with the line. |
+
 ## The client shows old tools or parameters after an update
 
 A client can keep the tool list it fetched earlier. Refresh the connector's tool list

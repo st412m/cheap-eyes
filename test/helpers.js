@@ -28,6 +28,12 @@ export function isolatedEnv(home, extra = {}) {
   };
 }
 
+// Whether Node reads NODE_USE_ENV_PROXY at start: 22.x from 22.21, any major from 23.
+export function nodeHasEnvProxy(version = process.versions.node) {
+  const [major, minor] = version.split('.').map(Number);
+  return major > 22 || (major === 22 && minor >= 21);
+}
+
 export const CLI = path.join(import.meta.dirname, '..', 'src', 'cli.js');
 
 // Arguments for spawning the CLI with the network disabled (fetch throws).

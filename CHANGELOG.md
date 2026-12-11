@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- **HTTP: 413 that arrives.** The server reads the request body itself (at most 1 MiB,
+  after the token and `Host`/`Origin` checks) and hands it to the SDK parsed. A larger
+  body is read and discarded within 4 MiB / 5 s and answered 413 with
+  `Connection: close`, so the client gets the 413 instead of a connection reset (seen
+  on Windows); a `Content-Length` over 5 MiB is refused at once. A body that is not
+  valid JSON gets 400 with a JSON-RPC parse error. The body of a refused request (404,
+  401, 403) is still never read.
+- **HTTP: error answers are logged.** One line per answer with status 400 or above,
+  from the server or the SDK: method, status, reason, JSON-RPC method,
+  `MCP-Protocol-Version`. 404s stay silent (scanner traffic). Never the token, the path
+  or the body. See [troubleshooting](docs/troubleshooting.md#http-error-lines-in-the-log).
+- `@modelcontextprotocol/server` 2.5.0 (adds the dependency `@opentelemetry/api`,
+  Apache-2.0).
+
 ## 0.3.0 — 2026-11-15
 
 - **No settings file needed.** Every field has a default; a missing settings file is no
