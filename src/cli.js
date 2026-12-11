@@ -8,17 +8,18 @@ import { launcherProxyPlan, PROXY_ENV, rerun, restartStdio, switchOnInProcess } 
 import { CappedLedger, DEFAULT_SUITE, loadSuite, renderMarkdown, runBench, suiteRoots } from './bench.js';
 import { ledgerFor } from './budget.js';
 import { checkConfig, rootsSummary } from './check-config.js';
-import { findSettingsFile, loadConfig, openRouterKey, PLACEHOLDER_RE, resolveReadRoots } from './config.js';
+import { findSettingsFile, loadConfig, PLACEHOLDER_RE, resolveReadRoots } from './config.js';
 import { bindDescription, DEFAULT_HOST, startHttp } from './http.js';
 import { OpenRouter } from './openrouter.js';
 import { startMaintenance } from './maintenance.js';
 import { createServer, setupHandlers } from './server.js';
 import { installHook, removeHook } from './hook-install.js';
-import { runInit } from './init.js';
+import { openBrowser, realIo, runInit } from './init.js';
 import { accountLine } from './models.js';
 import { AUTO, capFor, capText, pinDate, pinPath, probeTable, usesAuto } from './pick.js';
 import { eyesRun, pickAgain, resolveModelChoice } from './run.js';
 import { missingFolders, SETTABLE, valueAt, writeSetting } from './set.js';
+import { login, logout, resolveKey } from './signin.js';
 import { modelsReport } from './stats.js';
 import { connectionLines, envOverrides, readStored, replaceToken, resolveToken, tokenPath } from './token.js';
 import { MODES } from './tools.js';
@@ -43,6 +44,11 @@ Usage:
   cheap-eyes init [--client C] [--roots <dir>...] [--proxy URL] [--no-browser] [--yes]
                                        set-up on a terminal: network, key (browser
                                        sign-in or paste), folders, models, client
+  cheap-eyes login [--no-browser]      sign in to OpenRouter in the browser; the key
+                                       OpenRouter creates is stored in the state folder;
+                                       --no-browser: open the link anywhere, paste the code
+  cheap-eyes logout                    delete the stored key (it stays in the OpenRouter
+                                       account until revoked there)
   cheap-eyes hook install [--project]  add the Claude Code hook that stops whole reads of
                                        large files (~/.claude/settings.json, or
                                        .claude/settings.json here); hook remove takes it out
@@ -115,7 +121,8 @@ async function serveStdioHere(roots, setup, input = null) {
     }
   }
   if (loaded) await prepareServer(loaded);
-  const handle = serveStdio(() => (loaded ? createServer(loaded) : createServer(null, setupHandlers(`${setup}\n${runtimeLine()}`))), {
+  // A local server may start the OpenRouter sign-in from the chat (src/signin.js).
+  const handle = serveStdio(() => (loaded ? createServer({ ...loaded, chatSignIn: true }) : createServer(null, setupHandlers(`${setup}\n${runtimeLine()}`))), {
     onerror: (err) => console.error(`cheap-eyes: ${err.message}`),
     ...(input ? { transport: new StdioServerTransport(input, process.stdout) } : {}),
   });
@@ -222,7 +229,7 @@ async function modelsCommand(rest) {
   }
   try {
     const records = await readUsage(loaded.stateDir.path);
-    const or = new OpenRouter({ key: openRouterKey() });
+    const or = new OpenRouter({ key: resolveKey({ stateDir: loaded.stateDir.path }).key });
     console.log(await modelsReport(loaded.config, or, { withCandidates: Boolean(opts.candidates), filters, records, stateDir: loaded.stateDir.path }));
     return 0;
   } catch (e) {
@@ -321,7 +328,7 @@ async function benchCommand(rest) {
     return 2;
   }
   if (needModel && models.length === 0) return usageError('no model: pass --models or set defaults in the config');
-  if (needModel && !openRouterKey()) {
+  if (needModel && !resolveKey({ stateDir: loaded.stateDir.path }).key) {
     console.error(`cheap-eyes: ${noKeyText()}`);
     return 1;
   }
@@ -461,6 +468,23 @@ function readStoredSafe(stateDir) {
   }
 }
 
+// `login` / `logout`: the stored OpenRouter key in the state folder.
+async function keyCommand(cmd, rest) {
+  const noBrowser = cmd === 'login' && rest.length === 1 && rest[0] === '--no-browser';
+  if (rest.length && !noBrowser) return usageError(cmd === 'login' ? 'login takes only --no-browser' : 'logout takes no arguments');
+  let loaded;
+  try {
+    loaded = loadConfig();
+  } catch (e) {
+    if (e.name !== 'ConfigError') throw e;
+    console.error(`cheap-eyes: ${configErrorText(e)}`);
+    return 1;
+  }
+  const term = realIo();
+  const io = { out: (l) => console.log(l), openBrowser: (url) => openBrowser(url), noBrowser, ask: term.ask, isTTY: term.isTTY };
+  return cmd === 'login' ? login(loaded.stateDir.path, io) : logout(loaded.stateDir.path, io);
+}
+
 // A folder argument of the stdio server: it has a path separator or is "." / "..";
 // a bare word is a command (or a mistake), never a folder.
 function isFolderArg(a) {
@@ -499,6 +523,7 @@ async function main(rawArgv) {
   }
   if (cmd === 'init') return runInit(rest);
   if (cmd === 'hook') return hookCommandCli(rest);
+  if (cmd === 'login' || cmd === 'logout') return keyCommand(cmd, rest);
   if (cmd === 'models') return modelsCommand(rest);
   if (cmd === 'serve') return serveCommand(rest);
   if (cmd === 'bench') return benchCommand(rest);

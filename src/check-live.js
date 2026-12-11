@@ -3,17 +3,18 @@
 // models in force (the pin, or the aliases of the settings), the proxy. The key is
 // never printed; the link to its settings page carries only its SHA-256.
 import { noKeyText, proxyDescription } from './actions.js';
-import { envValue } from './config.js';
 import { loadAccount, screenIds, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
 import { autoConfig, pinDate, readPin } from './pick.js';
 import { keySettingsUrl } from './pkce.js';
+import { resolveKey } from './signin.js';
 
 const NO_LIMIT = 'set a limit on this key: it is the real spending ceiling';
 
 /** Returns { lines, failed }. A failed check: no answer from OpenRouter, no key or a refused key, a named alias without a usable id. */
 export async function liveChecks({ loaded, env = process.env, fetch = globalThis.fetch }) {
-  const key = envValue(env, 'CHEAP_EYES_OPENROUTER_KEY') ?? null;
+  const resolved = resolveKey({ env, stateDir: loaded.stateDir.path });
+  const key = resolved.key;
   const or = new OpenRouter({ key, fetch, env });
   const lines = ['live checks:'];
   let failed = false;
@@ -46,7 +47,7 @@ export async function liveChecks({ loaded, env = process.env, fetch = globalThis
       line('account', account.ids ? `${account.ids.size} models allowed` : `availability unknown (${account.error})`);
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
-      fail('key', e.message);
+      fail('key', e.status === 401 && resolved.source === 'file' ? `${e.message}; the stored key of the sign-in was refused: run \`cheap-eyes login\` again` : e.message);
     }
   }
 

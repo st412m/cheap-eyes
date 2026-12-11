@@ -72,9 +72,11 @@ const PORT_TRIES = 5;
  * port (127.0.0.1 alone where there is no IPv6 loopback).
  * A callback without a code ends the sign-in at once: OpenRouter sends no code, and no
  * state, when the person denies access. A callback with a code and a wrong or missing
- * state is answered 400 and not accepted.
+ * state is answered 400 and not accepted. `backTo`: where the answer pages send the person.
+ * `unref`: the listener does not keep the process alive (a server that exits when its
+ * client disconnects).
  */
-export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, createServer = http.createServer } = {}) {
+export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, createServer = http.createServer, backTo = 'the terminal', unref = false } = {}) {
   let finish;
   const done = new Promise((resolve, reject) => {
     finish = { resolve, reject };
@@ -102,7 +104,7 @@ export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, create
     }
     const code = u.searchParams.get('code');
     if (!code) {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Not signed in', 'Access was not granted, so cheap-eyes got no key. Go back to the terminal.'));
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Not signed in', `Access was not granted, so cheap-eyes got no key. Go back to ${backTo}.`));
       end(new Error('access was not granted (OpenRouter returned no code)'));
       return;
     }
@@ -110,7 +112,7 @@ export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, create
       res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Not accepted', 'This answer does not belong to the sign-in that cheap-eyes started.'));
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Signed in', 'cheap-eyes received the answer. You can close this tab and go back to the terminal.'));
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Signed in', `cheap-eyes received the answer. You can close this tab and go back to ${backTo}.`));
     end(null, code);
   };
   // No new connections; idle ones go now, a page still being sent is finished first.
@@ -154,7 +156,23 @@ export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, create
   }
   const limit = timeoutMs >= 60e3 ? `${Math.round(timeoutMs / 60e3)} minutes` : `${Math.round(timeoutMs / 1000)} s`;
   if (!settled) timer = setTimeout(() => end(new Error(`no answer from the browser within ${limit}`)), timeoutMs);
+  if (unref) {
+    for (const s of servers) s.unref();
+    timer?.unref();
+  }
   return { url: `http://localhost:${port}${CALLBACK_PATH}`, port, hosts, done };
+}
+
+/**
+ * The headless form on a terminal (`init --no-browser`, `login --no-browser`): prints the
+ * link without callback_url and asks for the code that OpenRouter's page shows. The
+ * browser may run on any machine. Returns the code, or null when none was given.
+ */
+export async function askPastedCode({ challenge, out, ask, indent = '' }) {
+  out(`${indent}Open this link, sign in and approve; the page then shows a code:`);
+  out(`${indent}${authUrl({ challenge })}`);
+  const code = String((await ask(`${indent}Code from the page: `)) ?? '').trim();
+  return code === '' ? null : code;
 }
 
 /** POST /api/v1/auth/keys through the OpenRouter client; returns the key. */

@@ -2,7 +2,9 @@
 // Repository hygiene: fail on anything the masker would mask and on private LAN
 // addresses (10/8, 172.16/12, 192.168/16). Scans the files git knows about (tracked
 // plus untracked, not ignored), or every file of the tree but node_modules and .git
-// where git cannot list them; test/fixtures/ is skipped. Reports file:line and the
+// where git cannot list them; with --no-git, every file of the tree but node_modules,
+// .git and what the root .gitignore excludes, without calling git. test/fixtures/ is
+// skipped. Reports file:line and the
 // rule, never the matched text, so the CI log does not repeat a leaked secret.
 //
 // The masker is built to over-mask, so code and tests that talk about tokens trip it:
@@ -15,7 +17,7 @@
 //   mixed-case tokens.
 // The LAN check has no opt-out.
 //
-//   node tools/scan-secrets.mjs [file ...]
+//   node tools/scan-secrets.mjs [--no-git] [file ...]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,15 +47,29 @@ function gitFiles(root) {
 const WALK_SKIP = new Set(['node_modules', '.git']);
 
 // Every file under root, repo-relative POSIX paths, without node_modules and .git.
-function walkFiles(root, dir = '') {
+// `ignored(rel, isDir)`: true for a path to leave out with everything under it.
+function walkFiles(root, dir = '', ignored = () => false) {
   const out = [];
   for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
     const rel = dir ? `${dir}/${e.name}` : e.name;
     if (e.isDirectory()) {
-      if (!WALK_SKIP.has(e.name)) out.push(...walkFiles(root, rel));
-    } else if (e.isFile()) out.push(rel);
+      if (!WALK_SKIP.has(e.name) && !ignored(rel, true)) out.push(...walkFiles(root, rel, ignored));
+    } else if (e.isFile() && !ignored(rel, false)) out.push(rel);
   }
   return out.sort();
+}
+
+/**
+ * --no-git: the tree without node_modules, .git and the paths the root .gitignore
+ * excludes (gitignore syntax, through the 'ignore' package). Nested .gitignore files and
+ * git's global excludes are not read. No git process is started.
+ */
+export async function walkWithoutGit(root) {
+  const { default: ignore } = await import('ignore');
+  const ig = ignore();
+  const file = path.join(root, '.gitignore');
+  if (fs.existsSync(file)) ig.add(fs.readFileSync(file, 'utf8'));
+  return walkFiles(root, '', (rel, isDir) => ig.ignores(isDir ? `${rel}/` : rel));
 }
 
 /**
@@ -124,12 +140,16 @@ function argTarget(arg, rootReal) {
   return { abs, rel: inside ? toPosix(r) : null, name: inside ? toPosix(r) : arg };
 }
 
-function main(args) {
+async function main(argv) {
+  const noGit = argv.includes('--no-git');
+  const args = argv.filter((a) => a !== '--no-git');
   const rootReal = realNative(ROOT);
   let targets;
   if (args.length) targets = args.map((a) => argTarget(a, rootReal));
   else {
-    const { files, note } = listFiles(ROOT);
+    const { files, note } = noGit
+      ? { files: await walkWithoutGit(ROOT), note: '--no-git: scanning every file of the tree but node_modules, .git and what .gitignore excludes' }
+      : listFiles(ROOT);
     if (note) console.log(`scan-secrets: ${note}`);
     targets = files.map((r) => ({ abs: path.join(ROOT, r), rel: toPosix(r), name: toPosix(r) }));
   }
@@ -178,4 +198,4 @@ function isMain() {
 }
 
 // Run only as a script, not when imported by tests.
-if (isMain()) process.exitCode = main(process.argv.slice(2));
+if (isMain()) process.exitCode = await main(process.argv.slice(2));

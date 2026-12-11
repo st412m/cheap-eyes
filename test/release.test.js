@@ -91,9 +91,10 @@ test('the Docker image and the extension: the settings UI, the read root, the st
   assert.match(docker, /--omit=optional/);
   assert.doesNotMatch(docker, /npm install -g/);
   const m = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-  assert.deepEqual(Object.keys(m.server.mcp_config.env).sort(), ['CHEAP_EYES_DAILY_BUDGET_USD', 'CHEAP_EYES_HTTPS_PROXY', 'CHEAP_EYES_OPENROUTER_KEY', 'CHEAP_EYES_SETTINGS_UI']);
+  assert.deepEqual(Object.keys(m.server.mcp_config.env).sort(), ['CHEAP_EYES_DAILY_BUDGET_USD', 'CHEAP_EYES_HTTPS_PROXY', 'CHEAP_EYES_MAX_PRICE_IN', 'CHEAP_EYES_MAX_PRICE_OUT', 'CHEAP_EYES_OPENROUTER_KEY', 'CHEAP_EYES_SETTINGS_UI']);
   assert.deepEqual(m.server.mcp_config.args, ['${__dirname}/src/cli.js', '${user_config.read_roots}']);
   assert.equal(m.user_config.openrouter_key.sensitive, true);
+  assert.equal(m.user_config.openrouter_key.required, false);
   assert.equal(m.user_config.read_roots.multiple, true);
   assert.deepEqual(m.compatibility.platforms, ['darwin', 'win32']);
 });

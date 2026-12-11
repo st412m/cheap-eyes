@@ -49,7 +49,7 @@ configuration:
     description: Local cap per UTC day, checked before every model call. The key's own limit on OpenRouter is the first line.
   confirm_over_usd:
     name: Confirm jobs over (USD)
-    description: A job whose estimated cost is above this is refused until the agent repeats it with confirm true, so the agent asks you first. Empty = off.
+    description: A job whose expected cost is above this is refused until the agent repeats it with confirm true, so the agent asks you first. Empty = off.
   read_roots:
     name: Read roots
     description: Folders (or single files) the server may read, e.g. /share/notes or /media/docs. Absolute paths.

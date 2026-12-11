@@ -47,8 +47,10 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 ## Requirements
 
 - **An OpenRouter account with credits.** cheap-eyes calls models through your
-  OpenRouter key; `cheap-eyes init` can create one through a browser sign-in. Give the
-  key a spending limit on openrouter.ai: that is the real ceiling.
+  OpenRouter key. A local server without a key signs you in from the chat on first use
+  ([below](#first-run-sign-in-from-the-chat)); in a terminal, `cheap-eyes login` (stores
+  the key) and `cheap-eyes init` (hands it to your client) sign you in. Give the key
+  a spending limit on openrouter.ai: that is the real ceiling.
 - **A proxy, only where OpenRouter refuses your network.** OpenRouter answers HTTP 403
   to some regions; then the calls need a proxy in another region (`init`, the extension
   and the Home Assistant app ask for it).
@@ -81,9 +83,11 @@ line it's on."*
 
 **Claude Desktop.** Download `cheap-eyes-<version>.mcpb` from the
 [latest release](https://github.com/st412m/cheap-eyes/releases/latest) and open it with
-Claude Desktop. Its settings ask for the OpenRouter key, at least one folder to read
-(the form cannot be saved without one) and a **Proxy** field, to leave empty unless
-OpenRouter refuses your network.
+Claude Desktop. Its settings ask for at least one folder to read (the form cannot be
+saved without one); the OpenRouter key is optional (leave it empty to sign in from the
+chat), and so are the **Proxy** field (empty unless OpenRouter refuses your network)
+and the two **Price cap** fields
+([without a price cap](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#without-a-price-cap)).
 
 **Home Assistant.** Add this repository, install **cheap-eyes**, set `openrouter_key`,
 start it, and copy the connector path from the log (or the token from the
@@ -105,14 +109,28 @@ docker run -d --name cheap-eyes -p 127.0.0.1:3400:3400 -e CHEAP_EYES_OPENROUTER_
 
 `compose.example.yaml` is the same for Compose.
 
-**Other MCP clients.** A stdio server started as `npx -y cheap-eyes <folder>...` with
-`CHEAP_EYES_OPENROUTER_KEY` in its environment; `npx -y cheap-eyes init --client other`
-prints the JSON block.
+**Other MCP clients.** A stdio server started as `npx -y cheap-eyes <folder>...`, with
+`CHEAP_EYES_OPENROUTER_KEY` in its environment or with the sign-in from the chat;
+`npx -y cheap-eyes init --client other` prints the JSON block.
 
 **claude.ai.** Honestly: it needs the HTTP mode (`cheap-eyes serve --http`, the Docker
 image or the Home Assistant app) behind your own reverse proxy that terminates TLS, and
 then `https://<host>/private_<token>/mcp` as a custom connector (see
 [Connecting to claude.ai](#connecting-to-claudeai)).
+
+### First run: sign in from the chat
+
+A local server (stdio: Claude Code, Claude Desktop, the extension, other local clients)
+that has no OpenRouter key does not fail on the first `eyes_run` or `eyes_stats`: it
+answers at once with a sign-in link for the assistant to show you. Open it, sign in to
+OpenRouter and approve; OpenRouter creates a key labelled `cheap-eyes` for this
+computer, and cheap-eyes stores it in its state folder (readable by your user only).
+Then ask again. The link works for 10 minutes; a later call gets a new one. A key in
+`CHEAP_EYES_OPENROUTER_KEY` always wins over the stored one. `cheap-eyes logout`
+deletes the stored key (revoke it on openrouter.ai too); `cheap-eyes login` signs in from
+a terminal (`--no-browser`: paste the code, for a machine you reach over SSH). An HTTP
+server (Docker, Home Assistant, `serve --http`) never does this: it uses the key of
+whoever runs it.
 
 Every way in detail, the HTTP mode and the proxy:
 [installation](https://github.com/st412m/cheap-eyes/blob/main/docs/installation.md).
@@ -130,8 +148,9 @@ npx -y cheap-eyes check-config
 ```
 
 `check-config` prints every value in force and where it came from (the file, an
-environment variable, the arguments, a default). The key goes in the env var
-`CHEAP_EYES_OPENROUTER_KEY`, never in a file. Every field, variable and file location:
+environment variable, the arguments, a default). The key comes from the env var
+`CHEAP_EYES_OPENROUTER_KEY` or from the sign-in, which stores it in the state folder;
+never from the settings file. Every field, variable and file location:
 [configuration](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md).
 
 ## Connecting to claude.ai
@@ -253,9 +272,9 @@ cheap-eyes set max_price_usd_per_mtok 0.5 2
 
 With cheap models a job costs fractions of a cent. Your key's own daily limit on
 OpenRouter is the real ceiling. On top of that, `daily_budget_usd` (default $1 a day)
-stops calls before they would go over, and a job estimated above `confirm_over_usd`
-(default $0.25) is refused with the estimate until the agent repeats it with
-`confirm: true`, so it can ask you first. `dry_run` shows the estimate. More:
+stops calls before they would go over, and a job whose expected cost is above
+`confirm_over_usd` (default $0.25) is refused with the estimate until the agent repeats
+it with `confirm: true`, so it can ask you first. `dry_run` shows the estimate. More:
 [models and spending](https://github.com/st412m/cheap-eyes/blob/main/docs/models.md).
 
 ## Limitations
@@ -306,6 +325,7 @@ More: [troubleshooting](https://github.com/st412m/cheap-eyes/blob/main/docs/trou
 - URLs in a job are fetched by the server with private and local addresses refused,
   also against DNS rebinding.
 - The server writes nowhere outside its own state folder unless you opt into export.
+  The key of the sign-in is stored there with owner-only permissions and never shown.
 - A stdio server reads the project folder by default, never the home folder or a
   drive root.
 - In HTTP mode the token works as a password. It needs at least 32 characters; a

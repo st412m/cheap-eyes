@@ -60,19 +60,32 @@ masking and to OpenRouter as above. `url_input: false` switches URL input off.
 
 ## Signing in with OpenRouter
 
-`cheap-eyes init` can get a key without copying it by hand. It opens
-`https://openrouter.ai/auth` in your browser with a one-time PKCE challenge and the key
-label `cheap-eyes`; OpenRouter sends the browser back to a listener on this computer's
+There are three ways to get a key without copying it by hand: a local (stdio) server
+that has no key answers the first `eyes_run` or `eyes_stats` with a sign-in link for
+your assistant to show you; `cheap-eyes login` prints the same link in a terminal; and
+`cheap-eyes init` opens it in your browser. The link goes to
+`https://openrouter.ai/auth` with a one-time PKCE challenge and the key label
+`cheap-eyes`; OpenRouter sends the browser back to a listener on this computer's
 loopback address only (127.0.0.1 and ::1), which accepts the one answer that matches and
-then closes; the code is exchanged for the key at OpenRouter. With `--no-browser` you
-paste the code instead.
+then closes (after 10 minutes at the latest for the link from the chat and `login`, 5
+for `init`); the code is exchanged for the key at OpenRouter. With `--no-browser` (`init`
+or `login`) no listener is started: you paste the code the page shows instead. A server
+in HTTP mode never starts a sign-in.
 
-cheap-eyes writes the key into no file of its own. `init` hands it to `claude mcp add`
-(Claude Code keeps it in its own settings file, `~/.claude.json`) or prints the client
-configuration with the key for you to paste; `cheap-eyes set` refuses to put a key into
-the settings file. The server reads the key from the environment variable
-`CHEAP_EYES_OPENROUTER_KEY`; the Claude Desktop extension keeps it in its own settings as
-a sensitive field.
+**Where the key is kept.** The sign-in from the chat and `cheap-eyes login` store the
+key in the state folder, in the file `openrouter-key`
+(`%LOCALAPPDATA%\cheap-eyes\openrouter-key` or
+`~/.local/state/cheap-eyes/openrouter-key`), written with mode 0600 (readable by your
+user only; on Windows the rights of your user profile protect it). `cheap-eyes logout`
+deletes the file; deleting it by hand works too. The key itself stays valid in your
+OpenRouter account until you revoke it there (`logout` prints the link to its page).
+
+`init` stores no key: it hands it to `claude mcp add` (Claude Code keeps it in its own
+settings file, `~/.claude.json`) or prints the client configuration with the key for
+you to paste. `cheap-eyes set` refuses to put a key into the settings file. The server
+uses the environment variable `CHEAP_EYES_OPENROUTER_KEY` when it is set, otherwise the
+stored key; the Claude Desktop extension keeps a key typed into its settings as a
+sensitive field. The key is never logged or shown in a tool answer.
 
 ## What it keeps on your computer
 
@@ -101,10 +114,14 @@ In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
   exports.
 - **The HTTP token** of `cheap-eyes serve --http`, in the file `token` (mode 0600; on
   Windows the rights of your user profile protect it).
+- **The OpenRouter key** from the sign-in, in the file `openrouter-key` (mode 0600;
+  see [above](#signing-in-with-openrouter)); only when you signed in from the chat or
+  with `cheap-eyes login`.
 
 The settings file is written only by you, `cheap-eyes set` and `cheap-eyes init` (the
-read folders). `cheap-eyes hook install` writes one entry into Claude Code's
-`settings.json`. Logs go to the standard error stream only, never to a file of their own.
+read folders); it never holds the key. `cheap-eyes hook install` writes one entry into
+Claude Code's `settings.json`. Logs go to the standard error stream only, never to a
+file of their own.
 
 ## HTTP mode
 

@@ -4,7 +4,6 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { pageRanges } from 'doclines';
 import { budgetAction, noKeyText, rootsAction } from './actions.js';
-import { openRouterKey } from './config.js';
 import { BudgetError, ledgerFor } from './budget.js';
 import { InputError } from './errors.js';
 import { expandFiles } from './input/files.js';
@@ -19,6 +18,7 @@ import { capMaxTokens, fitsCap, loadAccount, maxPriceOf, noUsableModel, promptCo
 import { ApiError, OpenRouter } from './openrouter.js';
 import { autoConfig, capFor, capText, noCapLine, peekAuto, PICK_HINT, pickCandidates, pickModels, readPin, resolveAuto, setAsidePin, underPickLock, usesAuto } from './pick.js';
 import { placeOf } from './place.js';
+import { chatSignInAllowed, keyFor, refusedKeyText, signInText } from './signin.js';
 import { PROBE_FILE, PROBE_MAX_TOKENS, PROBE_TASK, PROBE_TEXT, PROBE_TIMEOUT_MS, probeVerdict } from './probe.js';
 import { systemPrompt, userMessage } from './prompts.js';
 import { badItems, checkJob, chunkView, describeItem, summaryLine } from './checks.js';
@@ -302,18 +302,21 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
 // ---- cost estimate ----
 
 /**
- * The cost range of a planned job on its primary model, before any call. Input tokens:
- * UTF-8 bytes / 3 of the system prompt, the task and each chunk (estimateTokens).
- * low: the input at the cheapest ZDR prompt price (within the price cap), no output.
+ * The cost estimate of a planned job on its primary model, before any call. Input
+ * tokens: UTF-8 bytes / 3 of the system prompt, the task and each chunk
+ * (estimateTokens). Prices: the model's ZDR endpoints within the price cap.
+ * low: the input at the cheapest prompt price, no output.
+ * expected: per chunk, the input at the mean prompt price and max_completion_tokens at
+ * the mean completion price, plus the mean per-request price.
  * high: what the daily budget reserves for every chunk: the input at the highest prompt
  * price and max_completion_tokens at the highest completion price (both within the
  * cap), plus the per-request price. Re-split chunks and fallback models are not in it.
  * `plan`: planJob's answer, or chunkInput's when no model is known (`cap` then bounds
- * `high`; without a cap the cost is unknown).
+ * `high`; low and expected stay unknown, and without a cap so does high).
  */
 export function estimateJob(input, plan, { cap = null, maxTokens } = {}) {
   const tokens = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
-  const base = { kept_bytes: input.jobBytes, input_tokens: tokens, chunks: plan.chunks.length, model: null, low: null, high: null, max_completion_tokens: maxTokens ?? null };
+  const base = { kept_bytes: input.jobBytes, input_tokens: tokens, chunks: plan.chunks.length, model: null, low: null, expected: null, high: null, max_completion_tokens: maxTokens ?? null };
   const p = plan.primary;
   if (!p) {
     if (!cap || !maxTokens) return base;
@@ -321,13 +324,19 @@ export function estimateJob(input, plan, { cap = null, maxTokens } = {}) {
     return { ...base, high, within_cap: true };
   }
   const usable = cap ? p.facts.prices.filter((x) => fitsCap({ prices: [x] }, cap)) : p.facts.prices;
+  const mean = (f) => usable.reduce((s, x) => s + f(x), 0) / usable.length;
   const lowIn = Math.min(...usable.map((x) => x.in));
+  const meanIn = mean((x) => x.in);
+  const meanOut = mean((x) => x.out);
+  const meanReq = mean((x) => x.req ?? 0);
   const low = (tokens * lowIn) / 1e6;
+  const expected = plan.chunks.reduce((s, c) => s + (c.promptTokens * meanIn + p.maxTokens * meanOut) / 1e6 + meanReq, 0);
   const high = plan.chunks.reduce((s, c) => s + worstCaseCost(p.pricing, c.promptTokens, p.maxTokens), 0);
-  return { ...base, model: p.id, low, high, max_completion_tokens: p.maxTokens, ...(cap ? { within_cap: true } : {}) };
+  return { ...base, model: p.id, low, expected, high, max_completion_tokens: p.maxTokens, ...(cap ? { within_cap: true } : {}) };
 }
 
-export const ESTIMATE_METHOD = 'input tokens = UTF-8 bytes / 3 of system prompt, task and chunk; low = input at the cheapest ZDR prompt price, no output; high = input at the highest prompt price plus max_completion_tokens at the highest completion price per chunk, plus the per-request price; prices within the price cap';
+export const ESTIMATE_METHOD =
+  'input tokens = UTF-8 bytes / 3 of system prompt, task and chunk; prices of the ZDR endpoints within the price cap; low = input at the cheapest prompt price, no output; expected = input at the mean prompt price plus max_completion_tokens at the mean completion price per chunk, plus the mean per-request price; high = input at the highest prompt price plus max_completion_tokens at the highest completion price per chunk, plus the per-request price; confirm_over_usd is compared with expected (with high when expected is unknown)';
 
 export function usd(v) {
   if (v === null || v === undefined) return '?';
@@ -335,23 +344,40 @@ export function usd(v) {
   return `$${v < 1 ? v.toFixed(4) : v.toFixed(2)}`;
 }
 
-/** "est. cost $0.0012–$0.0400 (vendor/m, 3 chunks, ~12000 input tokens)" or why it is unknown. */
+/** "est. cost low $0.0012 / expected $0.0100 / high $0.0400 on vendor/m; 3 chunks, …" or why it is unknown. */
 export function estimateText(e) {
   const what = `${e.chunks} chunk${e.chunks === 1 ? '' : 's'}, ~${e.input_tokens} input tokens, ${e.kept_bytes} kept bytes`;
   if (e.high === null) return `est. cost: unknown (no prices for the model); ${what}`;
-  const range = e.low === null ? `up to ${usd(e.high)}` : `${usd(e.low)}–${usd(e.high)}`;
-  return `est. cost ${range}${e.model ? ` on ${e.model}` : ' (no model picked yet; within the price cap)'}; ${what}`;
+  const on = e.model ? ` on ${e.model}` : ' (no model picked yet; within the price cap)';
+  if (e.low === null || e.expected === null || e.expected === undefined) return `est. cost up to ${usd(e.high)}${on}; ${what}`;
+  return `est. cost low ${usd(e.low)} / expected ${usd(e.expected)} / high ${usd(e.high)}${on}; ${what}`;
+}
+
+// The figure compared with confirm_over_usd: the expected cost, or the upper estimate
+// when no expected cost is known. { value, name } or null.
+function confirmBasis(e) {
+  if (e.expected !== null && e.expected !== undefined) return { value: e.expected, name: 'expected cost' };
+  if (e.high !== null && e.high !== undefined) return { value: e.high, name: 'upper estimate' };
+  return null;
+}
+
+// The basis that is over `limit`, or null.
+function overConfirm(estimate, limit) {
+  if (limit === null || limit === undefined) return null;
+  const b = confirmBasis(estimate);
+  return b && b.value > limit ? b : null;
 }
 
 /**
- * A job whose upper estimate is over confirm_over_usd, without confirm: true, is refused
+ * A job whose expected cost is over confirm_over_usd, without confirm: true, is refused
  * before any model call with the estimate and the retry.
  */
 function confirmOrRefuse(args, estimate, config) {
   const limit = config.confirm_over_usd;
-  if (args.confirm || limit === null || limit === undefined || estimate.high === null || estimate.high <= limit) return;
+  const over = args.confirm ? null : overConfirm(estimate, limit);
+  if (!over) return;
   throw new InputError(
-    `confirm needed: ${estimateText(estimate)}; the upper estimate is over confirm_over_usd ${usd(limit)}. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true`,
+    `confirm needed: ${estimateText(estimate)}; the ${over.name} is over confirm_over_usd ${usd(limit)}. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true`,
     { reason: 'confirm needed' },
   );
 }
@@ -553,8 +579,10 @@ function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, 
   const est = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
   lines.push(`chunks: ${plan.chunks.length}, input budget ~${plan.budget} tokens each (${contextNote}), est. prompt ~${est} tokens`);
   lines.push(`max_completion_tokens: ${maxTokens} per chunk`);
-  const over = confirmOver !== null && confirmOver !== undefined && estimate.high !== null && estimate.high > confirmOver;
-  lines.push(`${estimateText(estimate)}${over ? `; over confirm_over_usd ${usd(confirmOver)}: the real run needs "confirm": true` : ''}`);
+  const over = overConfirm(estimate, confirmOver);
+  // Without an expected cost the real run is compared once the model is known.
+  const needs = over?.name === 'expected cost' ? 'needs' : 'may need';
+  lines.push(`${estimateText(estimate)}${over ? `; ${over.name} over confirm_over_usd ${usd(confirmOver)}: the real run ${needs} "confirm": true` : ''}`);
   lines.push(...commonLines(input));
   return clip(lines.join('\n'));
 }
@@ -655,14 +683,15 @@ export async function eyesRun(args, ctx, deps = {}) {
   const { config } = ctx;
   const platform = deps.platform ?? process.platform;
   const nowFn = deps.now ?? (() => Date.now());
-  const key = deps.key !== undefined ? deps.key : openRouterKey();
   checkModeArgs(args);
   // grep: no model, no OpenRouter call, no key, no budget.
   if (args.mode === 'grep') return grepRun(args, ctx, { ...deps, platform, nowFn });
+  const keyInfo = keyFor(ctx, deps);
+  const key = keyInfo.key;
   if (args.dry_run && args.export_to !== undefined) throw new InputError('export_to is not used with dry_run (the request bodies stay in the results store)');
   if (args.dry_run && args.async) throw new InputError('async is not used with dry_run');
   if (args.export_to !== undefined) await planExport({ config, exportTo: args.export_to, id: PROBE_ID, platform });
-  if (!args.dry_run && !key) throw new InputError(noKeyText());
+  if (!args.dry_run && !key) throw new InputError(chatSignInAllowed(ctx) ? await signInText(ctx, deps) : noKeyText());
 
   const auto = usesAuto(args.model, args.mode, config);
   const named = auto ? null : resolveModelChoice(args.model, args.mode, config);
@@ -693,6 +722,7 @@ export async function eyesRun(args, ctx, deps = {}) {
     const peek = peekAuto({ stateDir: stateDirOf(ctx), config, zdr });
     return dryRun(args, { ...ctx, config: peek.config }, { input, choice: peek.choice, requested, zdr, zdrError, modelLine: peek.modelLine });
   }
+  if (account?.status === 401 && keyInfo.source === 'file') throw new InputError(await refusedKeyText(ctx, deps, account.error));
   if (!zdr) throw new InputError(`cannot resolve a model: the ZDR endpoint list is unavailable (${zdrError})`);
 
   const ledger = deps.ledger ?? ledgerFor(stateDirOf(ctx));
@@ -739,7 +769,8 @@ export async function eyesRun(args, ctx, deps = {}) {
   if (res.async) return res;
   if (res.status !== 'done') {
     const spent = res.rec.cost > 0 ? `; spent $${res.rec.cost.toFixed(6)}${costNote(res.rec)}` : '';
-    throw new InputError(`${res.error} — result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result`);
+    const again = res.rec.error === 'http_401' && keyInfo.source === 'file' ? `\n\n${await refusedKeyText(ctx, deps)}` : '';
+    throw new InputError(`${res.error} — result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result${again}`);
   }
   return res;
 }
@@ -824,7 +855,7 @@ export async function pickAgain(ctx, deps = {}) {
   const { config } = ctx;
   const named = Object.keys(config.models);
   if (named.length) throw new InputError(`the settings name models (${named.join(', ')}): picked models are used only when the settings name none`);
-  const key = deps.key !== undefined ? deps.key : openRouterKey();
+  const { key } = keyFor(ctx, deps);
   if (!key) throw new InputError(noKeyText());
   const nowFn = deps.now ?? (() => Date.now());
   const platform = deps.platform ?? process.platform;

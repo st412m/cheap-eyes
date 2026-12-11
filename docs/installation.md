@@ -6,6 +6,7 @@ this when installing, or when moving from one setup to another.
 
 - [What you need](#what-you-need)
 - [Claude Code](#claude-code)
+- [Sign-in from the chat](#sign-in-from-the-chat)
 - [Claude Desktop](#claude-desktop)
 - [Home Assistant app](#home-assistant-app)
 - [Docker](#docker)
@@ -16,9 +17,11 @@ this when installing, or when moving from one setup to another.
 
 ## What you need
 
-- **An OpenRouter account with credits.** cheap-eyes uses your OpenRouter key, in the
-  env var `CHEAP_EYES_OPENROUTER_KEY` (deliberately not `OPENROUTER_API_KEY`, which
-  other tools pick up). `cheap-eyes init` can create the key through a browser sign-in.
+- **An OpenRouter account with credits.** cheap-eyes uses your OpenRouter key: the env
+  var `CHEAP_EYES_OPENROUTER_KEY` (deliberately not `OPENROUTER_API_KEY`, which other
+  tools pick up), or the key a [sign-in](#sign-in-from-the-chat) stored in the state
+  folder. A local server without a key signs you in from the chat on first use;
+  `cheap-eyes login` and `cheap-eyes init` sign you in from a terminal.
   Give the key a **spending limit** on openrouter.ai: it is the real ceiling (see
   [spending](models.md#spending)).
 - **A proxy, only where OpenRouter refuses your network.** OpenRouter answers HTTP 403
@@ -54,8 +57,50 @@ of each session (`CLAUDE_PROJECT_DIR`); it refuses the home folder and drive roo
 default, so open Claude Code in a project folder, or name folders with
 `cheap-eyes set read_roots <dir>...` (see [default read root](configuration.md#default-read-root)).
 
+Without a key at all (`claude mcp add --scope user --transport stdio cheap-eyes -- npx -y
+cheap-eyes`) the first call answers with a [sign-in link](#sign-in-from-the-chat).
+
 A global install (`npm install -g cheap-eyes`) gives a stable `cheap-eyes` command and a
 stable path for the [hook](hook.md) (`cheap-eyes hook install`).
+
+## Sign-in from the chat
+
+A local server (stdio: Claude Code, Claude Desktop and its extension, other clients that
+start `cheap-eyes` themselves) with no key does not refuse the first `eyes_run` or
+`eyes_stats`. It starts the OpenRouter sign-in (OAuth PKCE) with a listener on this
+computer's loopback address (127.0.0.1 and ::1, a free port) and answers at once with a
+short text for the assistant to show you:
+
+```text
+OpenRouter sign-in needed: no OpenRouter key on this computer yet. Show the user this link and the two sentences after it:
+https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A51234%2Fcallback&code_challenge=…&code_challenge_method=S256&key_label=cheap-eyes&state=…
+Signing in there makes OpenRouter create a key labelled "cheap-eyes" for this computer, which cheap-eyes keeps in its state folder. After signing in, ask again (the link works for 10 more minutes).
+```
+
+Open the link in a browser on the same computer, sign in and approve. OpenRouter sends
+the browser back to the listener, which accepts the one answer that matches, exchanges
+the code for the key, stores it in `<state folder>/openrouter-key` (mode 0600; on Windows
+the rights of your user profile) and closes. Then ask again: the call runs with the new
+key, no restart needed.
+
+- A call while the sign-in waits gets the same link. After 10 minutes, or when you deny
+  access, the listener closes and the next call gets a new link.
+- When OpenRouter refuses the stored key (HTTP 401: revoked or deleted), `eyes_run` and
+  `eyes_stats` say so and give a new link; a successful sign-in replaces the file.
+- `CHEAP_EYES_OPENROUTER_KEY` (also the extension's key field) always wins over the
+  stored key. `eyes_stats` (`key source:`) and `check-config` (`openrouter key:`) say
+  which is in use, never the key.
+- `cheap-eyes login` runs the same sign-in from a terminal: it prints the link, opens the
+  browser and waits. `cheap-eyes login --no-browser` prints a link without the loopback
+  answer instead: open it in any browser, on any machine, and paste the code the page
+  shows (the paste mode of `init --no-browser`). `cheap-eyes logout` deletes the stored
+  key; the key itself stays in your OpenRouter account until you revoke it there
+  (`logout` prints the link to its page).
+- The browser must run on the computer of the server: the answer comes back to
+  `localhost`. On a machine you reach over SSH, run `cheap-eyes login --no-browser`
+  there, or set `CHEAP_EYES_OPENROUTER_KEY`.
+- An HTTP server (`serve --http`, the Docker image, the Home Assistant app) never starts
+  a sign-in: it uses the key of whoever runs it, and without one it answers as before.
 
 ## Claude Desktop
 
@@ -63,19 +108,24 @@ Download `cheap-eyes-<version>.mcpb` from the
 [latest release](https://github.com/st412m/cheap-eyes/releases/latest) and open it with
 Claude Desktop. The extension's settings ask for:
 
-- **OpenRouter key** (required);
+- **OpenRouter key** (optional: leave it empty to [sign in from the chat](#sign-in-from-the-chat));
 - **Folders to read** (required: at least one folder, or the form cannot be saved;
   Claude Desktop has no project folder);
 - **Proxy**: leave it empty for a direct connection; fill it only where OpenRouter
   refuses your network (`http://host:port`, with the login in it when the proxy needs
   one);
-- **Daily budget (USD)**, default 1.
+- **Daily budget (USD)**, default 1;
+- **Price cap: input / output (USD per 1M tokens)**, both or neither: passed as
+  `CHEAP_EYES_MAX_PRICE_IN` / `CHEAP_EYES_MAX_PRICE_OUT`, the same as
+  `max_price_usd_per_mtok` (see [without a price cap](configuration.md#without-a-price-cap)).
+  One filled without the other is a settings error that every tool call reports.
 
 The models are picked on the first job. `eyes_stats` shows the Node version and the
 proxy state the extension runs with.
 
 Instead of the extension, a JSON block in `claude_desktop_config.json` works too (Node.js
-must be installed; name the folders as arguments):
+must be installed; name the folders as arguments; without the `env` block the first call
+signs you in from the chat):
 
 ```json
 {

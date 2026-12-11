@@ -40,12 +40,28 @@ it answers, the server stays up in this state instead of exiting. Run cheap-eyes
 Node 24.14 or newer, or empty the Proxy field to connect directly. `eyes_stats` and the
 start line show the Node version and the proxy state.
 
-## "OpenRouter key is not set"
+## "OpenRouter key is not set" or "OpenRouter sign-in needed"
 
-The key comes only from `CHEAP_EYES_OPENROUTER_KEY`; an empty value or an unfilled
-placeholder counts as not set. The refusal names where to set it here (the extension
-settings, the container environment, the variable where the server is started) and
-`cheap-eyes init`. `eyes_stats` lists it first under `missing:`.
+The key comes from `CHEAP_EYES_OPENROUTER_KEY` (an empty value or an unfilled
+placeholder counts as not set), else from the key a sign-in stored in the state folder;
+`eyes_stats` (`key source:`) and `check-config` say which.
+
+- **A local server** (stdio) with neither answers *OpenRouter sign-in needed* with a
+  link: open it, sign in, then ask again (see
+  [sign-in from the chat](installation.md#sign-in-from-the-chat)). If the link no longer
+  works, ask again for a new one. If the browser runs on another machine, its answer
+  cannot reach `localhost` here: run `cheap-eyes login --no-browser` on this computer
+  (it takes the code the page shows), or set `CHEAP_EYES_OPENROUTER_KEY`. *the
+  sign-in cannot start here (cannot listen on this computer's loopback address …)*
+  means no loopback port could be opened: run `cheap-eyes login --no-browser` in a
+  terminal or set the variable.
+- **The stored key was refused** (*the OpenRouter key stored in … was refused by
+  OpenRouter (HTTP 401; revoked or deleted?)*): the key was revoked or deleted on
+  openrouter.ai. Sign in again with the link in the same answer, or `cheap-eyes login`.
+- **An HTTP server** (`serve --http`, Docker, Home Assistant) answers *OpenRouter key is
+  not set* and names where to set it here (the container environment, the app options,
+  the variable where the server is started) and `cheap-eyes init`. `eyes_stats` lists it
+  first under `missing:`.
 
 ## Every tool call answers with a settings error (setup state)
 
@@ -181,8 +197,8 @@ in the client (or remove the connector and add it again), then start a new chat.
   reference lists 402 for insufficient credits or quota). Raise the limit on
   openrouter.ai.
 
-- **Confirm needed.** `confirm needed: est. cost $…–$… on <model>; …; the upper
-  estimate is over confirm_over_usd $…` is not a budget refusal: nothing was spent and
+- **Confirm needed.** `confirm needed: est. cost low $… / expected $… / high $… on
+  <model>; …; the expected cost is over confirm_over_usd $…` is not a budget refusal: nothing was spent and
   no result was created. Repeat the call with `"confirm": true` to run it, narrow it
   (`grep`, `time`, `#L`, `collapse`) or lower `max_tokens` to make it cheaper, or
   change `confirm_over_usd` (`null` / `off` switches it off). `confirm` does not lift

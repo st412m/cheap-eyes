@@ -114,7 +114,7 @@ gets the tool list, and every call answers with the error and what to fix.
 | `max_context` | live | Optional cap on the context used for chunking. |
 | `allow_raw_model_ids` | `false` | Let `eyes_run.model` take a raw OpenRouter id instead of an alias. |
 | `daily_budget_usd` | `1.0` | Local cap per UTC day; `null` switches it off explicitly. |
-| `confirm_over_usd` | `0.25` | A job whose estimated cost (the upper end, what the daily budget reserves) is over this is refused before any model call, with the estimate, until it is repeated with `confirm: true`. `null` switches it off. See [cost estimate and confirm](tools.md#cost-estimate-and-confirm). |
+| `confirm_over_usd` | `0.25` | A job whose expected cost (the mean ZDR prices within the cap, not the upper end the daily budget reserves) is over this is refused before any model call, with the estimate, until it is repeated with `confirm: true`. `null` switches it off. See [cost estimate and confirm](tools.md#cost-estimate-and-confirm). |
 | `max_scan_bytes` | 1 GiB | Plain text without a UTF-16 BOM, local files and URLs served as text: the largest the server reads. A file over it is refused by its size before it is read, a URL when its body crosses it. See [file size limits](#file-size-limits). |
 | `text_charset_fallback` | `windows-1251` | Plain text whose first 64 KiB are not valid UTF-8 is decoded in this charset. Any WHATWG encoding label (`koi8-r`, `iso-8859-5`, `windows-1252`, …); `null`, `""` or `"off"` switch it off. See [charset of plain text](#charset-of-plain-text). |
 | `max_file_bytes` | 2 MB | The text extracted from a document, attachments included; for UTF-16 text files and fetched pages, which are read whole, the file. |
@@ -151,9 +151,10 @@ cheap-eyes set max_price_usd_per_mtok 0.5 2
 ```
 
 or in the settings file `"max_price_usd_per_mtok": { "in": 0.5, "out": 2 }`. In the Home
-Assistant app it is the **Price cap** option (both halves). The Claude Desktop extension
-has no field for it: put the line into the settings file that `eyes_stats` names. With a
-cap, an id counts only when one of its ZDR endpoints fits it and every request carries it
+Assistant app it is the **Price cap** option (both halves); in the Claude Desktop extension
+the two **Price cap** fields (input and output), which it passes as
+`CHEAP_EYES_MAX_PRICE_IN` / `CHEAP_EYES_MAX_PRICE_OUT`; in the Docker image those two
+variables in the environment of the container (both or neither). With a cap, an id counts only when one of its ZDR endpoints fits it and every request carries it
 as `provider.max_price`; see [models](models.md#price-cap).
 
 ### File size limits
@@ -225,7 +226,8 @@ the settings file, `CHEAP_EYES_TEXT_CHARSET_FALLBACK`, or the option
 
 | Variable | |
 |---|---|
-| `CHEAP_EYES_OPENROUTER_KEY` | The OpenRouter key; never logged, echoed or put in error messages. |
+| `CHEAP_EYES_OPENROUTER_KEY` | The OpenRouter key; never logged, echoed or put in error messages. Wins over the key stored by the [sign-in](#the-openrouter-key). |
+| `CHEAP_EYES_MAX_PRICE_IN`, `CHEAP_EYES_MAX_PRICE_OUT` | `max_price_usd_per_mtok` `in` and `out`: positive numbers of USD per 1M tokens, both or neither (one alone is a settings error). The Claude Desktop extension fills them from its Price cap fields; in the Docker image, set them in the environment of the container. |
 | `CHEAP_EYES_READ_ROOTS` | `read_roots`: absolute paths joined by `;` on Windows, `:` elsewhere. |
 | `CHEAP_EYES_DAILY_BUDGET_USD` | `daily_budget_usd`: a positive number, or `off`. |
 | `CHEAP_EYES_CONFIRM_OVER_USD` | `confirm_over_usd`: a positive number, or `off`. |
@@ -249,6 +251,11 @@ cheap-eyes set <key> [<value>...]
                             write a setting into the settings file; no value: the default
 cheap-eyes init [--client C] [--roots <dir>...] [--proxy URL] [--no-browser] [--yes]
                             set-up on a terminal: network, key, folders, models, client
+cheap-eyes login [--no-browser]
+                            sign in to OpenRouter in the browser; the key is stored in
+                            the state folder (see the OpenRouter key below);
+                            --no-browser: open the link anywhere, paste the code
+cheap-eyes logout           delete the stored key (revoke it on openrouter.ai too)
 cheap-eyes hook install [--project] | hook remove [--project]
                             the Claude Code hook; see hook.md
 cheap-eyes check-config [--live]
@@ -265,7 +272,9 @@ cheap-eyes bench [--suite DIR] [--models a,b] [--modes extract,schema] [--repeat
 `check-config` prints which settings file won (or `settings file: none (cheap-eyes set
 writes <path>)`), the resolved read roots, the state and results directories, export
 settings, retention, the models (aliases and defaults, or the pin), the price cap, the
-limits (documents and URL input included), whether the key and the HTTP token are set,
+limits (documents and URL input included), whether the key is set and where it comes
+from (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from the sign-in)`, or not
+set), whether the HTTP token is set,
 the proxy state and the Node version. It never prints a secret and makes no network
 call. `check-config --live` adds: OpenRouter reachable, the key's status and limit, how
 many models the account allows, whether each pinned id is still usable, and the proxy
@@ -291,6 +300,25 @@ A wizard on a terminal that prints what it found before each question:
 It writes no secret anywhere: the key ends up only in the client's own settings.
 Without a terminal it needs `--yes` and the answers as flags.
 
+## The OpenRouter key
+
+The key in force, first source wins:
+
+1. the environment variable `CHEAP_EYES_OPENROUTER_KEY` (also the key field of the
+   Claude Desktop extension, the `openrouter_key` option of the Home Assistant app);
+   empty or an unfilled extension field counts as not set;
+2. `<state directory>/openrouter-key`, written by a finished sign-in: from the chat on
+   a local server, or `cheap-eyes login` (see
+   [sign-in from the chat](installation.md#sign-in-from-the-chat)).
+
+The file holds the key on one line, mode 0600 (on Windows the access rights of the user
+profile that holds the state directory protect it). The key is never read from the
+settings file; `cheap-eyes set` refuses it. `eyes_stats` shows `key source: env
+CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from the sign-in)` or `none`;
+`check-config` shows the same on its `openrouter key:` line. Neither shows the key.
+`cheap-eyes logout` deletes the file and prints the link to the key's page on
+openrouter.ai, where it can be revoked; deleting the file by hand works too.
+
 ## Where files live
 
 | | Windows | Linux / macOS | Docker, Home Assistant |
@@ -299,5 +327,6 @@ Without a terminal it needs `--yes` and the answers as flags.
 | State directory | `%LOCALAPPDATA%\cheap-eyes` | `~/.local/state/cheap-eyes` | `/data` |
 
 The state directory holds `results/`, the usage log `usage.jsonl`, the export manifest
-`exports.jsonl`, the picked models `models.json` and the HTTP token `token`; it is
-created on start. What each holds is in [results](results.md).
+`exports.jsonl`, the picked models `models.json`, the HTTP token `token` and the key of
+the sign-in `openrouter-key`; it is created on start. What each holds is in
+[results](results.md).

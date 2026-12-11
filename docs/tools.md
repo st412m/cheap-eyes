@@ -69,30 +69,40 @@ Before any model call the server estimates the job on its primary model:
   same estimate that sizes the chunks; conservative for Cyrillic);
 - **low**: the input tokens at the cheapest ZDR prompt price of the model (within the
   price cap), no output;
+- **expected**: per chunk, the input at the mean prompt price and
+  `max_completion_tokens` at the mean completion price of the model's ZDR endpoints
+  within the price cap, plus their mean per-request price. It assumes the model writes
+  up to its output limit, so a short answer costs less;
 - **high**: per chunk, the input at the highest ZDR prompt price plus
   `max_completion_tokens` at the highest completion price, plus the per-request price;
   with a price cap, every price is at most the cap. This is what the daily budget
   reserves, so the real cost stays under it unless a chunk is re-split or a fallback
   model answers.
 
-`dry_run` shows it in the header — `est. cost $0.0012–$0.0480 on vendor/model; 2
-chunks, ~14000 input tokens, 41000 kept bytes` — and in `check.json` under
-`estimate` (`kept_bytes`, `input_tokens`, `chunks`, `model`, `low`, `high`,
-`max_completion_tokens`, `confirm_over_usd`, `method`). Before the models are picked
-only the upper end within the built-in cap is known.
+`dry_run` shows it in the header — `est. cost low $0.0012 / expected $0.0210 / high
+$0.0480 on vendor/model; 2 chunks, ~14000 input tokens, 41000 kept bytes` — and in
+`check.json` under `estimate` (`kept_bytes`, `input_tokens`, `chunks`, `model`, `low`,
+`expected`, `high`, `max_completion_tokens`, `confirm_over_usd`, `method`). Before the
+models are picked only the upper end within the built-in cap is known (`est. cost up to
+…`).
 
-A job whose upper end is over `confirm_over_usd` (default $0.25; see
+A job whose **expected** cost is over `confirm_over_usd` (default $0.25; see
 [configuration](configuration.md#fields)) is refused before any model call and before a
-result is created:
+result is created. The upper end is shown, not compared: on a model with one expensive
+ZDR endpoint among cheap ones it would ask for confirmation on jobs that cost far less.
 
 ```text
-confirm needed: est. cost $0.0040–$0.4900 on vendor/model; 1 chunk, ~2900 input tokens, 8400 kept bytes; the upper estimate is over confirm_over_usd $0.2500. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true
+confirm needed: est. cost low $0.0040 / expected $0.2900 / high $0.4900 on vendor/model; 1 chunk, ~2900 input tokens, 8400 kept bytes; the expected cost is over confirm_over_usd $0.2500. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true
 ```
 
+When no expected cost is known (a `dry_run` before the models are picked), the upper
+estimate stands in for it and the header says the real run *may* need `confirm`; the
+real run compares the expected cost of the model it picks.
+
 The agent can show you the estimate and repeat the call with `confirm: true`. A lower
-`max_tokens` also lowers the upper end. `confirm` does not lift `daily_budget_usd`: a
-confirmed job is still refused when its reservation does not fit the day's budget.
-Mode `grep` costs nothing and never needs it.
+`max_tokens` lowers both the expected and the upper end. `confirm` does not lift
+`daily_budget_usd`: a confirmed job is still refused when its reservation (the upper
+end) does not fit the day's budget. Mode `grep` costs nothing and never needs it.
 
 ### A chunk cut short
 
@@ -244,13 +254,15 @@ progress in chunks until it is done. `eyes_result {id, cancel: true}` aborts it.
 
 ## `eyes_stats`
 
-First what is missing (read roots, the key), each with what to do; then spend and
+First what is missing (read roots, the key), each with what to do (on a local server
+without a key, the [sign-in link](installation.md#sign-in-from-the-chat)); then spend and
 jobs today (UTC day) and all time, by alias and model id (grep jobs as
 `(grep, no model)`), with the probes of the model pick on a line of their own; the
 local budget state; the runtime line (`runtime: Node <version>; proxy: <state>`, with
 the application when the Node is built into one, such as Claude Desktop; never the
-proxy URL); the key's status from OpenRouter (`limit`, `limit_remaining`,
-`limit_reset`, `usage_daily`). `models: true` adds the
+proxy URL); `key source:` (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from
+the sign-in)` or `none`; never the key); the key's status from OpenRouter (`limit`,
+`limit_remaining`, `limit_reset`, `usage_daily`). `models: true` adds the
 [model table](models.md#choosing-models), starting with the default alias per mode or
 the pin with its probes; `candidates: {min_context, max_price_in}` adds up to 10 cheap
 ZDR models not in your settings that your account may use.

@@ -121,6 +121,32 @@ test('outside a git repository the whole tree is scanned and one line says git w
   }
 });
 
+test('--no-git: the tree without node_modules, .git and what the root .gitignore excludes; git is never started', () => {
+  const tree = tmpDir();
+  for (const d of ['tools', 'src', 'docs', 'out', 'logs', '.git', 'node_modules']) fs.mkdirSync(path.join(tree, d));
+  fs.copyFileSync(SCRIPT, path.join(tree, 'tools', 'scan-secrets.mjs'));
+  fs.copyFileSync(path.join(import.meta.dirname, '..', 'src', 'mask.js'), path.join(tree, 'src', 'mask.js'));
+  fs.cpSync(path.join(import.meta.dirname, '..', 'node_modules', 'ignore'), path.join(tree, 'node_modules', 'ignore'), { recursive: true });
+  fs.writeFileSync(path.join(tree, '.gitignore'), 'out/\n*.jsonl\n.env*\n!keep.jsonl\n');
+  const lan = `host ${ip(192, 168, 0, 9)}\n`;
+  fs.writeFileSync(path.join(tree, 'docs', 'notes.md'), lan);
+  fs.writeFileSync(path.join(tree, 'out', 'old.md'), lan);
+  fs.writeFileSync(path.join(tree, 'logs', 'usage.jsonl'), lan);
+  fs.writeFileSync(path.join(tree, 'logs', 'keep.jsonl'), lan);
+  fs.writeFileSync(path.join(tree, '.env.local'), lan);
+  fs.writeFileSync(path.join(tree, '.git', 'config'), lan);
+  fs.writeFileSync(path.join(tree, 'README.md'), 'nothing here\n');
+  // No git on PATH: a mode that started git would report it.
+  const r = spawnSync(process.execPath, [path.join(tree, 'tools', 'scan-secrets.mjs'), '--no-git'], { cwd: tree, env: { SystemRoot: process.env.SystemRoot, PATH: '' }, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^scan-secrets: --no-git: scanning every file of the tree but node_modules, \.git and what \.gitignore excludes$/m);
+  assert.doesNotMatch(r.stdout, /git is not available/);
+  const flagged = [...r.stdout.matchAll(/^(\S+):1: private_ipv4$/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(flagged, ['docs/notes.md', 'logs/keep.jsonl'], r.stdout);
+  assert.match(r.stdout, /scan-secrets: 2 finding\(s\) in 2 of 6 file\(s\)/);
+  assert.equal(r.stderr, '');
+});
+
 test('inside the repository the files come from git, as before', () => {
   const r = listFiles(path.join(import.meta.dirname, '..'), { git: () => ['a.md', 'b.md'] });
   assert.deepEqual(r, { files: ['a.md', 'b.md'], note: null });

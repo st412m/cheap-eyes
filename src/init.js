@@ -16,7 +16,7 @@ import { envValue, findSettingsFile, loadConfig } from './config.js';
 import { BLOCKED_BY_ACCOUNT, loadAccount, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
 import { capFor, capText, noCapText, pickCandidates, pinDate, probeTable, readPin } from './pick.js';
-import { authUrl, challengeOf, exchangeCode, keySettingsUrl, listenForCode, newState, newVerifier, PKCE_TIMEOUT_MS } from './pkce.js';
+import { askPastedCode, authUrl, challengeOf, exchangeCode, keySettingsUrl, listenForCode, newState, newVerifier, PKCE_TIMEOUT_MS } from './pkce.js';
 import { pickAgain } from './run.js';
 import { missingFolders, writeSetting } from './set.js';
 import { VERSION } from './version.js';
@@ -149,7 +149,7 @@ function askHidden(question) {
 }
 
 // Best effort: a failure to open the browser is not an error, the link is printed anyway.
-function openBrowser(url, platform = process.platform) {
+export function openBrowser(url, platform = process.platform) {
   const [cmd, args] = platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   try {
     const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true, shell: false });
@@ -411,9 +411,7 @@ async function signIn(io, opts, pub, viaProxy) {
   const challenge = challengeOf(verifier);
   let code;
   if (opts.noBrowser) {
-    out('  Open this link, sign in and approve; the page then shows a code:');
-    out(`  ${authUrl({ challenge })}`);
-    code = await io.ask('  Code from the page: ');
+    code = await askPastedCode({ challenge, out, ask: io.ask, indent: '  ' });
     if (!code) return null;
   } else {
     const state = newState();

@@ -65,14 +65,45 @@ test('estimate: input tokens, chunks and the cost range from the ZDR prices; wit
   assert.equal(e.model, 'v/pricey');
   assert.equal(e.low, (tokens * 2) / 1e6);
   assert.equal(e.high, (tokens * 10 + plan.chunks.length * 1000 * 30) / 1e6);
-  // A cap of in $5 / out $8: only P2 fits; the high end is bounded by the cap.
+  // Expected: the mean of both endpoints, in $6 / out $18.
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} vs ${b}`);
+  near(e.expected, (tokens * 6 + plan.chunks.length * 1000 * 18) / 1e6);
+  assert.ok(e.low < e.expected && e.expected < e.high);
+  // A cap of in $5 / out $8: only P2 fits; the high end is bounded by the cap and the
+  // mean is P2's own price.
   const cap = { in: 5, out: 8 };
   const capped = parseConfig({ read_roots: [path.dirname(s.file)], max_price_usd_per_mtok: cap });
   const p2 = planJob(input, choice, { zdr, config: capped, requested: 1000 });
   const c = estimateJob(input, p2, { cap });
   assert.equal(c.low, (tokens * 2) / 1e6);
+  near(c.expected, (tokens * 2 + p2.chunks.length * 1000 * 6) / 1e6);
   assert.equal(c.high, (tokens * 5 + p2.chunks.length * 1000 * 8) / 1e6);
   assert.equal(c.within_cap, true);
+});
+
+test('estimate: the expected cost adds the mean per-request price per chunk', async () => {
+  const s = setup();
+  const input = await prepareInput({ mode: 'extract', task: 'find', files: [s.file] }, { config: s.ctx.config });
+  const zdr = summarizeZdr([
+    { ...ZDR[0], pricing: { ...ZDR[0].pricing, request: '0.002' } },
+    { ...ZDR[1], pricing: { ...ZDR[1].pricing, request: '0' } },
+  ]);
+  const plan = planJob(input, { alias: 'p', label: 'p', ids: ['v/pricey'], params: {} }, { zdr, config: s.ctx.config, requested: 1000 });
+  const e = estimateJob(input, plan, { cap: null });
+  const tokens = plan.chunks.reduce((n, c) => n + c.promptTokens, 0);
+  assert.ok(Math.abs(e.expected - ((tokens * 6 + plan.chunks.length * 1000 * 18) / 1e6 + plan.chunks.length * 0.001)) < 1e-12);
+  assert.ok(Math.abs(e.high - ((tokens * 10 + plan.chunks.length * 1000 * 30) / 1e6 + plan.chunks.length * 0.002)) < 1e-12);
+});
+
+test('confirm_over_usd is compared with the expected cost: a job whose upper estimate alone is over it runs', async () => {
+  const s = setup();
+  // max_tokens 10000: high ~$0.34 (over $0.25), expected ~$0.20 (under it).
+  const dry = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true, max_tokens: 10000 }, s.ctx, s.deps);
+  assert.ok(dry.estimate.high > 0.25 && dry.estimate.expected < 0.25, JSON.stringify(dry.estimate));
+  assert.doesNotMatch(dry.header, /confirm_over_usd/);
+  const r = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], max_tokens: 10000 }, s.ctx, s.deps);
+  assert.equal(r.status, 'done');
+  assert.equal(chats(s.calls), 1);
 });
 
 test('confirm_over_usd: a job over it is refused before any model call, with the estimate and the retry', async () => {
@@ -81,7 +112,7 @@ test('confirm_over_usd: a job over it is refused before any model call, with the
   await assert.rejects(eyesRun({ task: 'find', mode: 'extract', files: [s.file] }, s.ctx, s.deps), (e) => {
     assert.equal(e.name, 'InputError');
     assert.equal(e.reason, 'confirm needed');
-    assert.match(e.message, /^confirm needed: est\. cost \$0\.\d{4}–\$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; the upper estimate is over confirm_over_usd \$0\.2500\. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true$/);
+    assert.match(e.message, /^confirm needed: est\. cost low \$0\.\d{4} \/ expected \$0\.\d{4} \/ high \$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; the expected cost is over confirm_over_usd \$0\.2500\. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true$/);
     return true;
   });
   assert.equal(chats(s.calls), 0);
@@ -119,15 +150,16 @@ test('dry_run: the estimate in the header and check.json; it says when the real 
   const s = setup();
   const r = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true }, s.ctx, s.deps);
   const line = r.header.split('\n').find((l) => l.startsWith('est. cost'));
-  assert.match(line, /^est\. cost \$0\.\d{4}–\$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; over confirm_over_usd \$0\.2500: the real run needs "confirm": true$/);
+  assert.match(line, /^est\. cost low \$0\.\d{4} \/ expected \$0\.\d{4} \/ high \$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; expected cost over confirm_over_usd \$0\.2500: the real run needs "confirm": true$/);
   const check = await readCheck(s.ctx.resultsDir, r.id);
   assert.equal(check.estimate.model, 'v/pricey');
   assert.equal(check.estimate.chunks, 1);
   assert.equal(check.estimate.input_tokens, r.job.chunks[0].promptTokens);
   assert.equal(check.estimate.kept_bytes, r.job.jobBytes);
   assert.equal(check.estimate.confirm_over_usd, 0.25);
-  assert.ok(check.estimate.low < check.estimate.high);
+  assert.ok(check.estimate.low < check.estimate.expected && check.estimate.expected < check.estimate.high);
   assert.match(check.estimate.method, /UTF-8 bytes \/ 3/);
+  assert.match(check.estimate.method, /compared with expected/);
   assert.equal(chats(s.calls), 0);
   const under = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true, max_tokens: 500 }, s.ctx, s.deps);
   assert.doesNotMatch(under.header, /confirm_over_usd/);
@@ -139,7 +171,15 @@ test('dry_run of picked models before any pick: the upper estimate within the bu
   const r = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true }, { ...s.ctx, config }, s.deps);
   assert.match(r.header, /^est\. cost up to \$0\.\d{4} \(no model picked yet; within the price cap\); 1 chunk/m);
   assert.equal(r.estimate.low, null);
+  assert.equal(r.estimate.expected, null);
   assert.equal(r.estimate.high, (r.job.chunks[0].promptTokens * 1 + 16000 * 4) / 1e6);
+});
+
+test('dry_run before any pick, upper estimate over confirm_over_usd: the real run "may need" confirm', async () => {
+  const s = setup();
+  const config = parseConfig({ read_roots: s.ctx.config.read_roots, confirm_over_usd: 0.01 });
+  const r = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true }, { ...s.ctx, config }, s.deps);
+  assert.match(r.header, /^est\. cost up to \$0\.\d{4} \(no model picked yet; within the price cap\); .*; upper estimate over confirm_over_usd \$0\.0100: the real run may need "confirm": true$/m);
 });
 
 test('confirm_over_usd: 0.25 by default; settings file, CHEAP_EYES_CONFIRM_OVER_USD, `cheap-eyes set`, check-config', () => {
@@ -166,5 +206,5 @@ test('confirm_over_usd: 0.25 by default; settings file, CHEAP_EYES_CONFIRM_OVER_
   assert.match(out.stdout + out.stderr, /\nconfirm over: +off \(null\): no job needs confirm\n/);
   assert.equal(cli('set', 'confirm_over_usd', '0.5').status, 0);
   out = cli('check-config');
-  assert.match(out.stdout + out.stderr, /\nconfirm over: +\$0\.5 \(a job estimated above it needs confirm: true\)\n/);
+  assert.match(out.stdout + out.stderr, /\nconfirm over: +\$0\.5 \(a job whose expected cost is above it needs confirm: true\)\n/);
 });

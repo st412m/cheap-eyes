@@ -30,6 +30,8 @@
         "CHEAP_EYES_OPENROUTER_KEY": "${user_config.openrouter_key}",
         "CHEAP_EYES_HTTPS_PROXY": "${user_config.https_proxy}",
         "CHEAP_EYES_DAILY_BUDGET_USD": "${user_config.daily_budget_usd}",
+        "CHEAP_EYES_MAX_PRICE_IN": "${user_config.max_price_in}",
+        "CHEAP_EYES_MAX_PRICE_OUT": "${user_config.max_price_out}",
         "CHEAP_EYES_SETTINGS_UI": "the extension settings in Claude Desktop"
       }
     }
@@ -38,9 +40,9 @@
     "openrouter_key": {
       "type": "string",
       "title": "OpenRouter key",
-      "description": "An OpenRouter API key (openrouter.ai → Keys). Give it a spending limit there: it is the real ceiling.",
+      "description": "Leave empty to sign in from the chat: the first request answers with a link, and OpenRouter creates a key for this computer. Or paste an OpenRouter API key (openrouter.ai → Keys). Give the key a spending limit there: it is the real ceiling.",
       "sensitive": true,
-      "required": true
+      "required": false
     },
     "read_roots": {
       "type": "directory",
@@ -61,6 +63,20 @@
       "description": "The most cheap-eyes spends per day (UTC); a job that would go over it is refused.",
       "required": false,
       "default": 1,
+      "min": 0.01
+    },
+    "max_price_in": {
+      "type": "number",
+      "title": "Price cap: input (USD per 1M tokens)",
+      "description": "With the output field: no request goes to an endpoint whose prompt price is above this. Empty (both): picked models stay within in $1 / out $4, a model you name has no cap.",
+      "required": false,
+      "min": 0.01
+    },
+    "max_price_out": {
+      "type": "number",
+      "title": "Price cap: output (USD per 1M tokens)",
+      "description": "With the input field: no request goes to an endpoint whose completion price is above this. Fill both or neither.",
+      "required": false,
       "min": 0.01
     }
   },

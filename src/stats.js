@@ -1,7 +1,8 @@
 // eyes_stats and `cheap-eyes models`: spend from the usage log, key status, model table.
 import path from 'node:path';
 import { noKeyText, rootsAction, runtimeLine } from './actions.js';
-import { maxFileBytesNote, openRouterKey } from './config.js';
+import { maxFileBytesNote } from './config.js';
+import { chatSignInAllowed, keyFor, keySourceText, refusedKeyText, signInText } from './signin.js';
 import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTime, readPin } from './pick.js';
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
@@ -89,7 +90,8 @@ export async function eyesStats(args, ctx, deps = {}) {
   const { config } = ctx;
   const stateDir = ctx.stateDir?.path ?? ctx.stateDir ?? path.dirname(ctx.resultsDir);
   const nowFn = deps.now ?? (() => Date.now());
-  const key = deps.key !== undefined ? deps.key : openRouterKey();
+  const keyInfo = keyFor(ctx, deps);
+  const key = keyInfo.key;
   const or = new OpenRouter({ key, fetch: deps.fetch ?? globalThis.fetch, now: nowFn });
   const today = utcDay(nowFn());
   const records = await readUsage(stateDir);
@@ -98,7 +100,7 @@ export async function eyesStats(args, ctx, deps = {}) {
   const lines = ['eyes_stats'];
   // What is missing comes first, each with the action.
   if (config.read_roots.length === 0) lines.push(`missing: read roots — file paths are refused, URLs work; to add one: ${rootsAction(ctx)}`);
-  if (!key) lines.push(`missing: ${noKeyText()}`);
+  if (!key) lines.push(`missing: ${chatSignInAllowed(ctx) ? await signInText(ctx, deps) : noKeyText()}`);
   lines.push(...scopeLines(`today (UTC ${today})`, agg.today));
   lines.push(...scopeLines('all time', agg.all));
 
@@ -112,14 +114,16 @@ export async function eyesStats(args, ctx, deps = {}) {
   if (fileNote) lines.push(`note: ${fileNote}`);
   lines.push(`runtime: ${runtimeLine(deps.env ?? process.env, deps.versions ?? process.versions)}`);
 
-  if (!key) lines.push('key: not set (env CHEAP_EYES_OPENROUTER_KEY)');
+  lines.push(`key source: ${keySourceText(keyInfo)}`);
+  if (!key) lines.push('key: not set');
   else {
     try {
       const k = await or.keyInfo();
       lines.push(`key: limit ${k.limit === null ? 'none' : `$${k.limit}`}, remaining ${k.limit_remaining === null ? '-' : `$${k.limit_remaining}`}, reset ${k.limit_reset ?? '-'}, usage today (UTC) $${k.usage_daily ?? '-'}`);
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
-      lines.push(`key: status unavailable (${e.message})`);
+      if (e.status === 401 && keyInfo.source === 'file') lines.push(`key: ${await refusedKeyText(ctx, deps, e.message)}`);
+      else lines.push(`key: status unavailable (${e.message})`);
     }
   }
 

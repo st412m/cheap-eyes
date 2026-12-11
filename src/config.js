@@ -325,6 +325,8 @@ const BUDGET_ENV = 'CHEAP_EYES_DAILY_BUDGET_USD';
 const CONFIRM_ENV = 'CHEAP_EYES_CONFIRM_OVER_USD';
 const SCAN_ENV = 'CHEAP_EYES_MAX_SCAN_BYTES';
 const CHARSET_ENV = 'CHEAP_EYES_TEXT_CHARSET_FALLBACK';
+export const PRICE_IN_ENV = 'CHEAP_EYES_MAX_PRICE_IN';
+export const PRICE_OUT_ENV = 'CHEAP_EYES_MAX_PRICE_OUT';
 
 // CHEAP_EYES_READ_ROOTS: absolute paths joined by the platform's path delimiter
 // (";" on Windows, ":" elsewhere); empty items dropped. Undefined when not set.
@@ -366,6 +368,25 @@ export function budgetFromEnv(env = process.env) {
 // CHEAP_EYES_CONFIRM_OVER_USD: a positive number, or "off" for null (no confirmation).
 export function confirmFromEnv(env = process.env) {
   return usdFromEnv(env, CONFIRM_ENV);
+}
+
+// CHEAP_EYES_MAX_PRICE_IN and CHEAP_EYES_MAX_PRICE_OUT: max_price_usd_per_mtok, USD per
+// 1M prompt and completion tokens. Both or neither; undefined when neither is set.
+export function capFromEnv(env = process.env) {
+  const given = [PRICE_IN_ENV, PRICE_OUT_ENV].filter((n) => envValue(env, n) !== undefined);
+  if (given.length === 0) return undefined;
+  if (given.length === 1) {
+    const missing = given[0] === PRICE_IN_ENV ? PRICE_OUT_ENV : PRICE_IN_ENV;
+    throw new ConfigError(`env ${given[0]} is set without ${missing}: the price cap needs both (USD per 1M prompt and completion tokens)`, { kind: 'env', envVar: missing });
+  }
+  const read = (name) => {
+    const raw = envValue(env, name);
+    const v = raw.trim();
+    const n = /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : NaN;
+    if (!(n > 0)) throw new ConfigError(`env ${name}: must be a positive number of USD per 1M tokens, got ${JSON.stringify(raw)}`, { kind: 'env', envVar: name });
+    return n;
+  };
+  return { in: read(PRICE_IN_ENV), out: read(PRICE_OUT_ENV) };
 }
 
 // A max_file_bytes set in the settings file meant the plain text file size before
@@ -502,6 +523,12 @@ export function loadConfig(opts = {}) {
   if (envScan !== undefined) {
     config.max_scan_bytes = envScan;
     sources.max_scan_bytes = `env ${SCAN_ENV}`;
+  }
+
+  const envCap = capFromEnv(env);
+  if (envCap !== undefined) {
+    config.max_price_usd_per_mtok = envCap;
+    sources.max_price_usd_per_mtok = `env ${PRICE_IN_ENV}, ${PRICE_OUT_ENV}`;
   }
 
   const envCharset = charsetFromEnv(env);

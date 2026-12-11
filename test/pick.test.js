@@ -736,9 +736,10 @@ test('eyes_stats: the price cap line without max_price_usd_per_mtok, with the ac
   assert.match(ha, /; to set one: fill both halves of Price cap \(USD per 1M tokens\) in the app options in Home Assistant and restart the app$/);
   const target = path.join(named.d, 'config.json');
   const [ext] = await capLines(named, { ...named.ctx, settingsUi: EXTENSION_UI, writeTarget: target });
-  assert.ok(ext.endsWith(`; to set one: the extension has no field for it: add "max_price_usd_per_mtok": {"in": <usd>, "out": <usd>} (USD per 1M tokens) to ${target} and restart the extension`), ext);
+  assert.ok(ext.endsWith('; to set one: fill both Price cap fields (in and out, USD per 1M tokens) in the extension settings in Claude Desktop and restart the server'), ext);
   const [box] = await capLines(named, { ...named.ctx, settingsUi: CONTAINER_UI });
-  assert.match(box, /; to set one: mount a settings file into the container, set CHEAP_EYES_CONFIG to its path inside the container and set max_price_usd_per_mtok in it, then recreate the container/);
+  assert.ok(box.includes('; to set one: set both CHEAP_EYES_MAX_PRICE_IN=<usd> and CHEAP_EYES_MAX_PRICE_OUT=<usd> (USD per 1M tokens; both or neither) in the environment of the container (docker run -e, or environment: in compose.yaml), then recreate the container'), box);
+  assert.doesNotMatch(box, /mount a settings file/);
 
   const capped = setup({ ...NAMED, max_price_usd_per_mtok: { in: 1, out: 4 } });
   assert.deepEqual(await capLines(capped), []);

@@ -25,10 +25,11 @@ untrusted output (`--- untrusted model output ---` … `--- end ---`).
   never silently replaced. OpenRouter only, ZDR endpoints only.
 - Your OpenRouter account's own guardrails and privacy settings apply on top; see
   [account availability](models.md#account-availability).
-- The API key comes only from the env var `CHEAP_EYES_OPENROUTER_KEY`. It is never
-  logged, echoed or put in error messages, and no cheap-eyes command writes it to a
-  file: `cheap-eyes set` refuses it, and `cheap-eyes init` hands it only to the client
-  (`claude mcp add`, or the JSON block it prints).
+- The API key comes from the env var `CHEAP_EYES_OPENROUTER_KEY`, else from the key
+  stored by a sign-in (see [key storage](#key-storage)). It is never logged, echoed or
+  put in error messages, results or the sign-in text. `cheap-eyes set` refuses it, and
+  `cheap-eyes init` hands it only to the client (`claude mcp add`, or the JSON block it
+  prints).
 - A proxy URL may carry a login: the start line, `check-config` and `eyes_stats` show
   only the proxy state, never the URL.
 
@@ -119,6 +120,25 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
 
 Masking is pattern-based: it over-masks rather than under-masks, but a secret in an
 unusual shape can pass. Add `mask.extra_patterns` for yours, and audit with `dry_run`.
+
+## Key storage
+
+Only a finished OpenRouter sign-in writes the key: from the chat on a local (stdio)
+server, or `cheap-eyes login`. It goes to `<state_dir>/openrouter-key`, one line, written
+with mode 0600 through a temporary file and a rename (the same as the HTTP token). On
+Windows the mode has no effect; the file is protected by the access rights of the user
+profile that holds the state folder (`%LOCALAPPDATA%\cheap-eyes`). Anyone who can read
+that file can spend on the key up to its OpenRouter limit: give it one.
+
+- The sign-in is OAuth PKCE (S256) with a random `state`. The listener binds the
+  loopback addresses only (127.0.0.1 and ::1) on a free port, accepts the one callback
+  whose `state` matches, exchanges the single-use code at OpenRouter, and closes; it
+  gives up after 10 minutes. The text the assistant shows holds the link only.
+- An HTTP server never starts a sign-in: its key is the operator's.
+- `CHEAP_EYES_OPENROUTER_KEY` wins over the stored key.
+- `cheap-eyes logout` deletes the file. The key itself stays valid in the OpenRouter
+  account until it is revoked there; `logout` prints the link to its page (the link
+  carries the key's SHA-256, not the key).
 
 ## Writes
 

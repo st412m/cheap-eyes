@@ -2,10 +2,11 @@
 import fs from 'node:fs';
 import { configErrorAction, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, settingsUi } from './actions.js';
 import { launcherProxyPlan, switchOnInProcess } from './stdio-proxy.js';
-import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, hasOpenRouterKey, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
+import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
 import { BUILTIN_CAP, capText, pinSummary } from './pick.js';
+import { keySourceText, resolveKey } from './signin.js';
 import { readStored, tokenPath } from './token.js';
 import { VERSION } from './version.js';
 
@@ -24,6 +25,18 @@ function exists(p) {
   } catch {
     return false;
   }
+}
+
+// Where the OpenRouter key comes from; never the key.
+function keyState(env, stateDir) {
+  let k;
+  try {
+    k = resolveKey({ env, stateDir });
+  } catch (e) {
+    return `stored key file cannot be read (${e.code ?? e.message})`;
+  }
+  if (k.key) return `set (${keySourceText(k)})`;
+  return 'NOT set (env CHEAP_EYES_OPENROUTER_KEY, or sign in: `cheap-eyes login`, or from the chat on a local server)';
 }
 
 // The source of the values on one line when not all came from the settings file:
@@ -168,7 +181,7 @@ export async function checkConfig(opts = {}) {
   else out.push(`price cap:      none${note('max_price_usd_per_mtok')}`);
   out.push(`max context:    ${c.max_context ?? 'live (from OpenRouter)'}${note('max_context')}`);
   out.push(`daily budget:   ${c.daily_budget_usd === null ? 'off (null)' : `$${c.daily_budget_usd}`}${note('daily_budget_usd')}`);
-  out.push(`confirm over:   ${c.confirm_over_usd === null ? 'off (null): no job needs confirm' : `$${c.confirm_over_usd} (a job estimated above it needs confirm: true)`}${note('confirm_over_usd')}`);
+  out.push(`confirm over:   ${c.confirm_over_usd === null ? 'off (null): no job needs confirm' : `$${c.confirm_over_usd} (a job whose expected cost is above it needs confirm: true)`}${note('confirm_over_usd')}`);
   out.push(
     `limits:         plain text file ${c.max_scan_bytes} B (max_scan_bytes), job ${c.max_job_bytes} B, ${c.max_files} files, concurrency ${c.concurrency}, timeout ${c.timeout_s} s${note('max_scan_bytes', 'max_job_bytes', 'max_files', 'concurrency', 'timeout_s')}`,
   );
@@ -182,7 +195,7 @@ export async function checkConfig(opts = {}) {
   out.push(`mask extra:     ${c.mask.extra_patterns.length} pattern(s)${note('mask')}`);
   out.push(`hook max bytes: ${c.hook.max_bytes}${note('hook')}`);
   out.push(`default tz:     ${c.time.default_tz}${note('time')}`);
-  out.push(`openrouter key: ${hasOpenRouterKey(env) ? 'set' : 'NOT set'} (env CHEAP_EYES_OPENROUTER_KEY)`);
+  out.push(`openrouter key: ${keyState(env, stateDir.path)}`);
   let proxyFailed = false;
   out.push(`proxy:          ${launcherProxyLine(env, opts, () => (proxyFailed = true))}`);
   out.push(`runtime:        ${nodeRuntime()}`);

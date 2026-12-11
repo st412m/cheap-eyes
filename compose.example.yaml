@@ -17,6 +17,9 @@ services:
     environment:
       # The most cheap-eyes spends per day (UTC), in USD; "off" switches the local cap off.
       CHEAP_EYES_DAILY_BUDGET_USD: "1"
+      # A price cap in USD per 1M input / output tokens, both or neither:
+      # CHEAP_EYES_MAX_PRICE_IN: "0.5"
+      # CHEAP_EYES_MAX_PRICE_OUT: "2"
       # Only where OpenRouter refuses your network:
       # HTTPS_PROXY: http://proxy.example.com:3128
       # NODE_USE_ENV_PROXY: "1"

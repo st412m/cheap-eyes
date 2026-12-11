@@ -88,14 +88,14 @@ export function settingAction(field, loaded = {}, example = '<value>') {
   return `run \`cheap-eyes set ${field} ${example}\` and restart the server`;
 }
 
-// max_price_usd_per_mtok: the extension has no field for it, so its settings file is
-// named; no environment variable carries it.
+// max_price_usd_per_mtok: the extension and the Home Assistant app have two fields for
+// it, the container two variables (the extension passes its fields as the same
+// CHEAP_EYES_MAX_PRICE_IN / _OUT).
 export function capAction(loaded = {}) {
   const ui = loaded.settingsUi;
-  if (ui === EXTENSION_UI) {
-    return `the extension has no field for it: add "max_price_usd_per_mtok": {"in": <usd>, "out": <usd>} (USD per 1M tokens) to ${loaded.writeTarget ?? 'the settings file'} and restart the extension`;
-  }
+  if (ui === EXTENSION_UI) return `fill both Price cap fields (in and out, USD per 1M tokens) in ${ui} and restart the server`;
   if (ui === HA_APP_UI) return `fill both halves of Price cap (USD per 1M tokens) in ${ui} and restart the app`;
+  if (ui === CONTAINER_UI) return `set both CHEAP_EYES_MAX_PRICE_IN=<usd> and CHEAP_EYES_MAX_PRICE_OUT=<usd> (USD per 1M tokens; both or neither) in the environment of the container (docker run -e, or environment: in compose.yaml), ${RECREATE}`;
   if (ui) return settingAction('max_price_usd_per_mtok', loaded);
   return 'run `cheap-eyes set max_price_usd_per_mtok <in> <out>` (USD per 1M tokens, e.g. `cheap-eyes set max_price_usd_per_mtok 1 4`) and restart the server';
 }

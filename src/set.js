@@ -1,10 +1,13 @@
 // `cheap-eyes set <key> [<value>...]`: one key into the settings file (created with
 // its folder when missing); no value removes the key, so the default applies. The
 // result is validated before anything is written. Secrets never go into the file:
-// the OpenRouter key and the HTTP token are refused by name and by value.
+// the OpenRouter key and the HTTP token are refused by name and by value (the key from
+// the environment or stored by the sign-in).
 import fs from 'node:fs';
-import { ConfigError, envValue, parseConfig, readSettingsFile } from './config.js';
+import os from 'node:os';
+import { ConfigError, envValue, parseConfig, readSettingsFile, resolveStateDir } from './config.js';
 import { pathApi } from './paths.js';
+import { readStoredKey } from './signin.js';
 
 const PATHS = new Set(['state_dir', 'export_dir']);
 const PATH_LISTS = new Set(['read_roots', 'write_roots']);
@@ -53,13 +56,13 @@ function keyKind(key) {
   return null;
 }
 
-function refuseSecrets(key, words, env) {
+function refuseSecrets(key, words, env, stored = null) {
   if (SECRET_KEY_RE.test(key)) {
     throw new ConfigError(
-      `"${key}" is not a setting: secrets never go into the settings file. The OpenRouter key is the environment variable CHEAP_EYES_OPENROUTER_KEY (or \`cheap-eyes init\`); the HTTP token is env CHEAP_EYES_HTTP_TOKEN or the token file in the state folder`,
+      `"${key}" is not a setting: secrets never go into the settings file. The OpenRouter key is the environment variable CHEAP_EYES_OPENROUTER_KEY, or the key \`cheap-eyes login\` (or the sign-in from the chat) stores in the state folder; the HTTP token is env CHEAP_EYES_HTTP_TOKEN or the token file in the state folder`,
     );
   }
-  const secrets = [envValue(env, 'CHEAP_EYES_OPENROUTER_KEY'), envValue(env, 'CHEAP_EYES_HTTP_TOKEN')].filter((s) => typeof s === 'string' && s.length >= 8);
+  const secrets = [envValue(env, 'CHEAP_EYES_OPENROUTER_KEY'), envValue(env, 'CHEAP_EYES_HTTP_TOKEN'), stored].filter((s) => typeof s === 'string' && s.length >= 8);
   // The value itself is never echoed.
   if (words.some((w) => /^sk-or-/i.test(w) || secrets.some((s) => w.includes(s)))) {
     throw new ConfigError(`the value for ${key} looks like the OpenRouter key or the HTTP token: secrets never go into the settings file`);
@@ -142,11 +145,12 @@ export function applySetting(current, key, words, opts = {}) {
  * Write one key into `file`. Nothing is written when the result does not validate.
  * Returns { file, value, removed }.
  */
-export function writeSetting(file, key, words, { cwd = process.cwd(), platform = process.platform, env = process.env, rename = fs.renameSync } = {}) {
+export function writeSetting(file, key, words, { cwd = process.cwd(), platform = process.platform, env = process.env, homedir = os.homedir(), stateDir, rename = fs.renameSync } = {}) {
   refuseSecrets(key, words, env);
   let current = {};
   if (fs.existsSync(file)) current = readSettingsFile(file);
   if (!current || typeof current !== 'object' || Array.isArray(current)) throw new ConfigError(`${file}: must be a JSON object`, { file });
+  refuseSecrets(key, words, env, storedKeyFor(current, { stateDir, env, platform, homedir, cwd }));
   const { next, value } = applySetting(current, key, words, { cwd, platform });
   parseConfig(next, { platform, file });
   fs.mkdirSync(pathApi(platform).dirname(file), { recursive: true });
@@ -163,6 +167,16 @@ export function writeSetting(file, key, words, { cwd = process.cwd(), platform =
     throw e;
   }
   return { file, value, removed: !words.length };
+}
+
+// The key stored by the sign-in in the state folder these settings use, or null.
+function storedKeyFor(current, { stateDir, env, platform, homedir, cwd }) {
+  const dir = stateDir ?? resolveStateDir({ state_dir: typeof current.state_dir === 'string' ? current.state_dir : undefined }, { env, platform, homedir, cwd }).path;
+  try {
+    return readStoredKey(dir);
+  } catch {
+    return null;
+  }
 }
 
 // Folders named by a written value that do not exist: the value is kept (the folder

@@ -188,7 +188,7 @@ More: [security](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md
   connector's tool list, then start a new chat.
 - **A call is refused with `daily budget exceeded`, or the key limit is reached.**
   `eyes_stats` shows today's spend, the budget and the key's remaining limit.
-- **`confirm needed: est. cost …`.** Nothing was spent: the job's upper estimate is over
+- **`confirm needed: est. cost …`.** Nothing was spent: the job's expected cost is over
   `confirm_over_usd`. The agent repeats it with `confirm: true` (ask it to), or narrow
   the job; clear the option to switch this off.
 - **`file not found on this server … the file is probably on your machine`.** The app

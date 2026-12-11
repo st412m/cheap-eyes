@@ -18,7 +18,7 @@ function num(v) {
  * Routing may land on any endpoint, so per id: the smallest context, max output and
  * max prompt (null/0 = no limit given), the highest prices (USD per 1M tokens;
  * per-request price in USD). The lowest prices and the per-endpoint prices
- * ({ in, out }) tell whether any endpoint fits a price cap.
+ * ({ in, out, req }) tell whether any endpoint fits a price cap.
  */
 export function summarizeZdr(endpoints) {
   const out = new Map();
@@ -60,7 +60,7 @@ export function summarizeZdr(endpoints) {
     s.priceOut = Math.max(s.priceOut ?? 0, po);
     s.priceInMin = Math.min(s.priceInMin ?? Infinity, pi);
     s.priceOutMin = Math.min(s.priceOutMin ?? Infinity, po);
-    s.prices.push({ in: pi, out: po });
+    s.prices.push({ in: pi, out: po, req: preq ?? 0 });
     s.priceRequest = Math.max(s.priceRequest, preq ?? 0);
   }
   return out;
@@ -93,8 +93,8 @@ export const BLOCKED_BY_ACCOUNT = "blocked by the account's guardrails or privac
 /**
  * The account's model list (GET /models/user, same 6 h cache as the ZDR list) →
  * { ids: Set, list, error: null }. An id absent from it is blocked by the account.
- * If the call fails, availability is unknown — { ids: null, list: null, error } — and
- * nothing is treated as blocked.
+ * If the call fails, availability is unknown — { ids: null, list: null, error, status }
+ * — and nothing is treated as blocked.
  */
 export async function loadAccount(or) {
   try {
@@ -102,7 +102,7 @@ export async function loadAccount(or) {
     return { ids: new Set(list.map((m) => m?.id).filter((id) => typeof id === 'string')), list, error: null };
   } catch (e) {
     if (!(e instanceof ApiError)) throw e;
-    return { ids: null, list: null, error: e.message };
+    return { ids: null, list: null, error: e.message, status: e.status };
   }
 }
 

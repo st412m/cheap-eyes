@@ -98,7 +98,7 @@ test('stdio server: three tools, stubs answer isError, id is validated, stdout s
 
     const live = await srv.request('tools/call', { name: 'eyes_run', arguments: { task: 't', mode: 'extract', files: [path.join(s.root, 'a.md')] } });
     assert.equal(live.result.isError, true);
-    assert.match(live.result.content[0].text, /OpenRouter key is not set/);
+    assert.match(live.result.content[0].text, /OpenRouter sign-in needed: no OpenRouter key on this computer yet/);
 
     const badId = await srv.request('tools/call', { name: 'eyes_result', arguments: { id: '../x' } });
     assert.equal(badId.result.isError, true);
@@ -205,8 +205,17 @@ test('stdio without a settings file starts with the project folder as the read r
     assert.ok(srv.stderr().includes(`read roots: ${proj} (default: project folder)`), srv.stderr());
     const grep = await srv.request('tools/call', { name: 'eyes_run', arguments: { mode: 'grep', files: [path.join(proj, 'a.md')], grep: { pattern: 'hello' } } });
     assert.equal(grep.result.isError, undefined, JSON.stringify(grep.result));
+    // No key on a local server: the sign-in link at once; the waiting listener does not
+    // keep the process alive after the client goes (stop() below).
     const live = await srv.request('tools/call', { name: 'eyes_run', arguments: { task: 't', mode: 'extract', files: [path.join(proj, 'a.md')] } });
-    assert.match(live.result.content[0].text, /OpenRouter key is not set: set the environment variable CHEAP_EYES_OPENROUTER_KEY .*`cheap-eyes init`/);
+    const text = live.result.content[0].text;
+    assert.match(text, /^eyes_run: OpenRouter sign-in needed: no OpenRouter key on this computer yet\. Show the user this link/);
+    assert.match(text, /^https:\/\/openrouter\.ai\/auth\?callback_url=http%3A%2F%2Flocalhost%3A\d+%2Fcallback&code_challenge=[\w-]+&code_challenge_method=S256&key_label=cheap-eyes&state=[0-9a-f]{32}$/m);
+    assert.match(text, /After signing in, ask again/);
+    const again = await srv.request('tools/call', { name: 'eyes_stats', arguments: {} });
+    const link = text.split('\n')[1];
+    assert.ok(again.result.content[0].text.includes(link), 'a call while the sign-in waits gets the same link');
+    assert.match(again.result.content[0].text, /^key source: none$/m);
   } finally {
     assert.equal(await srv.stop(), 0);
   }
@@ -227,7 +236,7 @@ test('stdio from the home folder: no default root, refusals and eyes_stats name 
     const stats = await srv.request('tools/call', { name: 'eyes_stats', arguments: {} });
     const lines = stats.result.content[0].text.split('\n');
     assert.match(lines[1], /^missing: read roots — file paths are refused, URLs work; to add one: /);
-    assert.match(lines[2], /^missing: OpenRouter key is not set/);
+    assert.match(lines[2], /^missing: OpenRouter sign-in needed: no OpenRouter key on this computer yet/);
   } finally {
     assert.equal(await srv.stop(), 0);
   }

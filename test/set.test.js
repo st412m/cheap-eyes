@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { SETTING_KEYS } from '../src/config.js';
 import { applySetting, missingFolders, SETTABLE, writeSetting } from '../src/set.js';
+import { storeKey } from '../src/signin.js';
 import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
 
 const FAKE_KEY = 'sk-' + 'or-v1-FAKE-KEY-FOR-TESTS-0000000000000000';
@@ -109,6 +110,26 @@ test('set: never a secret, by key or by value; nothing written', () => {
   const token = 'FAKE-http-token-0123456789abcdefghijklmn';
   assert.throws(() => writeSetting(file, 'deny_globs', [token], { env: { CHEAP_EYES_HTTP_TOKEN: token } }), /looks like/);
   assert.equal(fs.existsSync(file), false);
+});
+
+test('set: a value equal to the key stored by the sign-in is refused too; the state folder as the server finds it', () => {
+  const dir = tmpDir();
+  const file = path.join(dir, 'config.json');
+  // No sk-or- prefix: only the comparison with the stored key catches it.
+  const stored = 'FAKE-stored-signin-key-0123456789abcdef';
+  const stateDir = path.join(dir, 'state');
+  storeKey(stateDir, stored);
+  const given = errorOf(() => writeSetting(file, 'url_contact', [stored], { env: {}, stateDir }));
+  assert.match(given.message, /looks like the OpenRouter key or the HTTP token/);
+  assert.ok(!given.message.includes(stored));
+  // From env CHEAP_EYES_STATE_DIR, and from state_dir in the settings file.
+  assert.throws(() => writeSetting(file, 'deny_globs', [`x${stored}x`], { env: { CHEAP_EYES_STATE_DIR: stateDir } }), /looks like/);
+  writeJson(file, { state_dir: stateDir });
+  assert.throws(() => writeSetting(file, 'url_contact', [stored], { env: {}, homedir: dir }), /looks like/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { state_dir: stateDir }, 'nothing written');
+  // Another value goes in.
+  writeSetting(file, 'url_contact', ['me@example.org'], { env: {}, homedir: dir });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).url_contact, 'me@example.org');
 });
 
 test('set max_price_usd_per_mtok <in> <out>: both halves on a file without a cap; removal', () => {
