@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { noKeyText, rootsAction, runtimeLine } from './actions.js';
 import { openRouterKey } from './config.js';
-import { AUTO, autoConfig, capFor, capText, pinDate, pinPath, probeTime, readPin } from './pick.js';
+import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTime, readPin } from './pick.js';
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
@@ -106,6 +106,8 @@ export async function eyesStats(args, ctx, deps = {}) {
   await ledger.ensure();
   const budget = config.daily_budget_usd;
   lines.push(`budget: ${budget === null ? 'off (null)' : `daily_budget_usd $${budget}`}; spent today ${money(ledger.spent)}, reserved ${money(ledger.reserved)}`);
+  const noCap = noCapText(config, ctx);
+  if (noCap) lines.push(noCap);
   lines.push(`runtime: ${runtimeLine(deps.env ?? process.env, deps.versions ?? process.versions)}`);
 
   if (!key) lines.push('key: not set (env CHEAP_EYES_OPENROUTER_KEY)');

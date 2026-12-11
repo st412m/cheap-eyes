@@ -286,6 +286,25 @@ test('--client http: the serve command and the claude mcp add line for HTTP, in 
   assert.ok(t.lines.includes('  Without --scope user, Claude Code adds the server for the current folder only.'));
 });
 
+test('init ends with the price cap notice when max_price_usd_per_mtok is not set, and only then', async () => {
+  const run = async (settings) => {
+    clearCatalogCache();
+    const s = place();
+    if (settings) writeJson(path.join(s.cwd, 'cheap-eyes.json'), settings);
+    const t = scriptedIo(s, { fetch: openRouterStub({ limit: 2 }).fetch, env: baseEnv(s, { CHEAP_EYES_OPENROUTER_KEY: STUB_KEY }), isTTY: false });
+    assert.equal(await runInit(['--yes', '--client', 'other'], t.io), 0, t.text());
+    return t;
+  };
+  const picked = await run(null);
+  const notice = picked.lines.filter((l) => l.startsWith('price cap: not set'));
+  assert.equal(notice.length, 1, picked.text());
+  assert.match(notice[0], /^price cap: not set \(max_price_usd_per_mtok\); the picked models run under the built-in cap in \$1 \/ out \$4 per 1M; models named in the settings would run without one: a request may go to any ZDR endpoint of the model at that endpoint's price, and the budget reserve is computed at its most expensive ZDR price; to set one: run `cheap-eyes set max_price_usd_per_mtok <in> <out>` \(USD per 1M tokens, e\.g\. `cheap-eyes set max_price_usd_per_mtok 1 4`\) and restart the server$/);
+  assert.ok(picked.lines.indexOf(notice[0]) > picked.lines.findIndex((l) => l === '7. Check'), 'at the end, after the check');
+
+  const capped = await run({ max_price_usd_per_mtok: { in: 2, out: 8 } });
+  assert.doesNotMatch(capped.text(), /price cap: not set/);
+});
+
 test('--yes never runs claude mcp add: the command is printed for the person', async () => {
   const s = place();
   const ran = [];

@@ -58,6 +58,7 @@ folder, so `secrets.yaml` is out of reach.
 
 More: [configuration](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md),
 [installation](https://github.com/st412m/cheap-eyes/blob/main/docs/installation.md).
+What leaves the machine and what is kept: [privacy policy](https://github.com/st412m/cheap-eyes/blob/main/PRIVACY.md).
 
 ## Files and web pages
 

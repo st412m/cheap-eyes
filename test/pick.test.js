@@ -15,6 +15,8 @@ import { noUsableModel, summarizeZdr } from '../src/models.js';
 import { clearCatalogCache } from '../src/openrouter.js';
 import { BUILTIN_CAP, lockTakeover, pickCandidates, pinPath, probeTable, processAlive, readPin, underPickLock, usesAuto } from '../src/pick.js';
 import { PROBE_EXPECTED, PROBE_LINES, PROBE_TASK, PROBE_TEXT, PROBE_TIMEOUT_MS, probeVerdict } from '../src/probe.js';
+import { CONTAINER_UI, EXTENSION_UI, HA_APP_UI } from '../src/actions.js';
+import { running } from '../src/results.js';
 import { eyesRun, pickAgain } from '../src/run.js';
 import { eyesStats } from '../src/stats.js';
 import { readUsage } from '../src/usage.js';
@@ -685,4 +687,60 @@ test('models --pick: no key, and no network, end with a clear message and exit 1
   const named = run({ ...env, CHEAP_EYES_CONFIG: cfg, CHEAP_EYES_OPENROUTER_KEY: KEY });
   assert.equal(named.status, 1);
   assert.match(named.stderr, /the settings name models \(fast\)/);
+});
+
+// ---- the price cap notice ----
+
+const NAMED = { models: { fast: { ids: ['p/two'] } }, defaults: { extract: 'fast' } };
+const NO_CAP_RUN = 'no price cap set: requests may go to any ZDR endpoint of the model at its price (eyes_stats says how to set one)';
+const UNCAPPED = "a request may go to any ZDR endpoint of the model at that endpoint's price, and the budget reserve is computed at its most expensive ZDR price";
+const CLI_CAP = 'run `cheap-eyes set max_price_usd_per_mtok <in> <out>` (USD per 1M tokens, e.g. `cheap-eyes set max_price_usd_per_mtok 1 4`) and restart the server';
+
+test('eyes_run: "no price cap set" in the result, dry_run and async headers only when the requests carry no max_price', async () => {
+  const s = setup(NAMED);
+  const mock = mockFetch();
+  const r = await eyesRun(job(s), s.ctx, deps(s, mock));
+  assert.ok(r.header.split('\n').includes(NO_CAP_RUN), r.header);
+  assert.deepEqual(mock.jobs()[0].body.provider, { zdr: true, data_collection: 'deny' });
+  const dry = await eyesRun(job(s, { dry_run: true }), s.ctx, deps(s, mock));
+  assert.ok(dry.header.split('\n').includes(NO_CAP_RUN), dry.header);
+  assert.equal(dry.bodies[0].provider.max_price, undefined);
+  const started = await eyesRun(job(s, { async: true }), s.ctx, deps(s, mock));
+  assert.ok(started.header.split('\n').includes(NO_CAP_RUN), started.header);
+  const finished = await running.get(started.id).promise;
+  assert.ok(finished.header.split('\n').includes(NO_CAP_RUN), finished.header);
+
+  const c = setup({ ...NAMED, max_price_usd_per_mtok: { in: 1, out: 4 } });
+  const capped = mockFetch();
+  const rc = await eyesRun(job(c), c.ctx, deps(c, capped));
+  assert.doesNotMatch(rc.header, /no price cap/);
+  assert.deepEqual(capped.jobs()[0].body.provider.max_price, { prompt: 1, completion: 4 });
+  assert.doesNotMatch((await eyesRun(job(c, { dry_run: true }), c.ctx, deps(c, capped))).header, /no price cap/);
+
+  // Picked models: the built-in cap goes into the request, so no line.
+  const a = setup();
+  const auto = mockFetch();
+  const ra = await eyesRun(job(a), a.ctx, deps(a, auto));
+  assert.doesNotMatch(ra.header, /no price cap/);
+  assert.deepEqual(auto.jobs()[0].body.provider.max_price, { prompt: 1, completion: 4 });
+});
+
+test('eyes_stats: the price cap line without max_price_usd_per_mtok, with the action of the settings UI; none with a cap', async () => {
+  const capLines = async (s, ctx = s.ctx) => (await eyesStats({}, ctx, { key: null, fetch: mockFetch().fetch, ledger: s.ledger })).split('\n').filter((l) => l.startsWith('price cap:'));
+  const named = setup(NAMED);
+  assert.deepEqual(await capLines(named), [`price cap: not set (max_price_usd_per_mtok); ${UNCAPPED}; to set one: ${CLI_CAP}`]);
+  const auto = setup();
+  assert.deepEqual(await capLines(auto), [`price cap: not set (max_price_usd_per_mtok); the picked models run under the built-in cap in $1 / out $4 per 1M; models named in the settings would run without one: ${UNCAPPED}; to set one: ${CLI_CAP}`]);
+
+  const [ha] = await capLines(named, { ...named.ctx, settingsUi: HA_APP_UI });
+  assert.match(ha, /; to set one: fill both halves of Price cap \(USD per 1M tokens\) in the app options in Home Assistant and restart the app$/);
+  const target = path.join(named.d, 'config.json');
+  const [ext] = await capLines(named, { ...named.ctx, settingsUi: EXTENSION_UI, writeTarget: target });
+  assert.ok(ext.endsWith(`; to set one: the extension has no field for it: add "max_price_usd_per_mtok": {"in": <usd>, "out": <usd>} (USD per 1M tokens) to ${target} and restart the extension`), ext);
+  const [box] = await capLines(named, { ...named.ctx, settingsUi: CONTAINER_UI });
+  assert.match(box, /; to set one: mount a settings file into the container, set CHEAP_EYES_CONFIG to its path inside the container and set max_price_usd_per_mtok in it, then recreate the container/);
+
+  const capped = setup({ ...NAMED, max_price_usd_per_mtok: { in: 1, out: 4 } });
+  assert.deepEqual(await capLines(capped), []);
+  assert.deepEqual(await capLines(setup({ max_price_usd_per_mtok: { in: 1, out: 4 } })), []);
 });

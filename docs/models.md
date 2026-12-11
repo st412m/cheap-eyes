@@ -96,7 +96,8 @@ in $1 / out $4 when it is not set. With a cap in force:
   cap.
 
 `cheap-eyes set max_price_usd_per_mtok 0.5 2` sets both halves; `.in` and `.out` change
-one half of an existing cap.
+one half of an existing cap. Without a cap, named models run on any ZDR endpoint at its
+price: see [without a price cap](configuration.md#without-a-price-cap).
 
 ## Live facts
 

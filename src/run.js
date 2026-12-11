@@ -16,7 +16,7 @@ import { resolveTimeOptions, timeWindow } from './input/timefilter.js';
 import { Masker } from './mask.js';
 import { capMaxTokens, loadAccount, maxPriceOf, noUsableModel, promptCost, screenIds, summarizeZdr, worstCaseCost } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
-import { autoConfig, capFor, capText, peekAuto, PICK_HINT, pickCandidates, pickModels, readPin, resolveAuto, setAsidePin, underPickLock, usesAuto } from './pick.js';
+import { autoConfig, capFor, capText, noCapLine, peekAuto, PICK_HINT, pickCandidates, pickModels, readPin, resolveAuto, setAsidePin, underPickLock, usesAuto } from './pick.js';
 import { placeOf } from './place.js';
 import { PROBE_FILE, PROBE_MAX_TOKENS, PROBE_TASK, PROBE_TEXT, PROBE_TIMEOUT_MS, probeVerdict } from './probe.js';
 import { systemPrompt, userMessage } from './prompts.js';
@@ -464,11 +464,12 @@ function commonLines(input) {
   return lines;
 }
 
-function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, modelLine) {
+function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, modelLine, capLine) {
   const lines = [];
   lines.push('eyes_run DRY RUN: nothing was sent to a model');
   lines.push(`result: ${id} (exact request bodies; read with eyes_result)`);
   lines.push(modelLine ?? `model: ${choice.label} -> ${modelId}`);
+  if (capLine) lines.push(capLine);
   lines.push(`mode: ${input.mode}`);
   lines.push(`files: ${input.files.length}, lines sent: ${input.files.reduce((s, f) => s + f.lines_sent, 0)}, input bytes: ${input.jobBytes}`);
   const est = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
@@ -490,7 +491,7 @@ export function costNote(rec) {
   return ` (estimated: ${parts.join(', ') || 'partly'})`;
 }
 
-function runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit = 0, exported, exportError, accountNote }) {
+function runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit = 0, exported, exportError, accountNote, capLine = null }) {
   const done = outs.filter(Boolean);
   const lines = [];
   lines.push(`eyes_run result: ${id}${status === 'done' ? '' : ` — ${status.toUpperCase()}`}`);
@@ -508,6 +509,7 @@ function runHeader(id, { input, choice, rec, outs, checks, text, status, error, 
     lines.push(`model: ${choice.label} -> ${rec.primary}${used.length ? ` (used: ${used.join(', ')})` : ''}`);
   }
   if (accountNote) lines.push(accountNote);
+  if (capLine) lines.push(capLine);
   lines.push(`mode: ${input.mode}; files: ${input.files.length}; chunks: ${done.length}/${outs.length}`);
   lines.push(`tokens in ${rec.tokens_in} / out ${rec.tokens_out}; cost $${rec.cost.toFixed(6)}${costNote(rec)}; ${rec.ms} ms`);
   const truncated = outs.map((o, i) => (o?.truncated ? i + 1 : null)).filter(Boolean);
@@ -724,6 +726,7 @@ async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or,
         `eyes_run started (async): ${id}`,
         `${modelLine}; mode: ${args.mode}; files: ${input.files.length}; chunks: ${chunks.length}`,
         ...(choice.notes ?? []),
+        ...(noCapLine(config) ? [noCapLine(config)] : []),
         `poll: eyes_result {"id": "${id}"}; cancel: eyes_result {"id": "${id}", "cancel": true}`,
       ].join('\n'),
     };
@@ -963,7 +966,7 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
     try {
       const t = await planExport({ config, exportTo: args.export_to, id, platform });
       if (t) {
-        const plainHeader = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, accountNote: plan.accountNote });
+        const plainHeader = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, accountNote: plan.accountNote, capLine: noCapLine(config) });
         exported = await writeExport({
           config,
           stateDir: stateDirOf(ctx),
@@ -982,7 +985,7 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
     }
   }
 
-  const header = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, exported, exportError, accountNote: plan.accountNote });
+  const header = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, exported, exportError, accountNote: plan.accountNote, capLine: noCapLine(config) });
   await writeResultText(resultsDir, id, text);
   await writeCheck(resultsDir, id, meta(header, exported));
   await appendUsage(stateDirOf(ctx), rec);
@@ -1028,7 +1031,7 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
   const id = await writeResult(resultsDir, args.mode, {
     md: JSON.stringify(bodies, null, 2) + '\n',
     check: (rid) => {
-      header = dryRunHeader(rid, input, plan, choice, modelId, contextNote, maxTokens, modelLine);
+      header = dryRunHeader(rid, input, plan, choice, modelId, contextNote, maxTokens, modelLine, noCapLine(config));
       return {
         id: rid,
         status: 'done',

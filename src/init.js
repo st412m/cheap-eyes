@@ -15,7 +15,7 @@ import { displayCommand, findCommand, runCommand } from './claude-cli.js';
 import { envValue, findSettingsFile, loadConfig } from './config.js';
 import { BLOCKED_BY_ACCOUNT, loadAccount, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
-import { capFor, capText, pickCandidates, pinDate, probeTable, readPin } from './pick.js';
+import { capFor, capText, noCapText, pickCandidates, pinDate, probeTable, readPin } from './pick.js';
 import { authUrl, challengeOf, exchangeCode, keySettingsUrl, listenForCode, newState, newVerifier, PKCE_TIMEOUT_MS } from './pkce.js';
 import { pickAgain } from './run.js';
 import { missingFolders, writeSetting } from './set.js';
@@ -398,6 +398,8 @@ export async function runInit(argv, io = realIo()) {
   step('7. Check');
   const live = await liveChecks({ loaded, env: { ...env, [KEY_ENV]: key }, fetch: io.fetch });
   for (const l of live.lines) out(`  ${l}`);
+  const noCap = noCapText(loaded.config, loaded);
+  if (noCap) out(`\n${noCap}`);
   out('\nTry it: ask your assistant to "use eyes_run in mode extract to quote every line with ERROR in <a log file in your project>".');
   return live.failed ? 1 : 0;
 }

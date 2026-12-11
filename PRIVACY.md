@@ -1,0 +1,125 @@
+# Privacy Policy
+
+Last updated: 2026-12-11
+
+cheap-eyes has no telemetry, no analytics and no account of its own, and it sends
+nothing to its authors. It connects to two kinds of places only: OpenRouter
+(`openrouter.ai`), under your own OpenRouter key, and the web pages you name in a job.
+Everything else it keeps stays on the computer that runs it.
+
+## What it sends to OpenRouter
+
+The model calls go to `https://openrouter.ai/api/v1/chat/completions`, with your key in
+the `Authorization` header. cheap-eyes calls no other host for them and follows no
+redirect. A call is made by `eyes_run` in the modes `extract`, `draft`, `edits` and
+`schema`, by the short test jobs of the model pick (a built-in text, not yours), and by
+`cheap-eyes bench` over the documents of the suite you run. Each call carries:
+
+- **a fixed system prompt**: the rules for the model and the answer format of the mode;
+- **your input**: the lines of your files or pages that are left after the filters
+  (`grep`, `time`, line range), numbered, each file under its name (its path below the
+  read root, or `host/path` for a page), **after masking**;
+- **the task** you gave, after masking;
+- the model id, sampling settings from your settings (only the ones listed in
+  [configuration](docs/configuration.md)) and the output limit.
+
+**Masking** runs before anything leaves the machine, on the file text and on the task:
+API keys, tokens, passwords under secret-looking keys, `Authorization` headers, URL
+credentials, PEM blocks and your own `mask.extra_patterns` are replaced with
+placeholders such as `[token]`. It is pattern-based: a secret in an unusual shape can
+pass. `dry_run` shows the exact request bodies without sending them. The full list is in
+[security](docs/security.md).
+
+**Zero Data Retention.** Every model request carries
+`"provider": { "zdr": true, "data_collection": "deny" }`, which asks OpenRouter to route
+it only to endpoints with zero data retention and to no provider that may collect data.
+Before a call cheap-eyes also checks that the model has an endpoint in OpenRouter's public
+list of zero-data-retention endpoints and refuses the model otherwise. With a price cap
+the request also carries `max_price`. OpenRouter's context-compression plugin is switched
+off in every request.
+
+**Other OpenRouter calls** carry none of your content: the public list of
+zero-data-retention endpoints and the public model list (without your key), the list of
+models your key may use, and your key's limit and usage (with your key).
+
+`grep` mode and `dry_run` send nothing to a model (`dry_run` reads the public endpoint
+list only). What OpenRouter and the model provider do with a request is governed by
+their own terms; OpenRouter's privacy policy: https://openrouter.ai/privacy.
+
+When you set a proxy (`HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, or the proxy setting of
+the Claude Desktop extension or the Home Assistant app), these connections go through
+it.
+
+## Web pages you name
+
+An `http(s)` URL in `eyes_run.files` is fetched by the server itself with a plain `GET`:
+User-Agent `cheap-eyes/<version>` with the project link, or with `url_contact` when you
+set one; no cookies and no credentials (a URL with a login in it is refused). Private,
+local and metadata addresses are refused. The page text then goes through the same
+masking and to OpenRouter as above. `url_input: false` switches URL input off.
+
+## Signing in with OpenRouter
+
+`cheap-eyes init` can get a key without copying it by hand. It opens
+`https://openrouter.ai/auth` in your browser with a one-time PKCE challenge and the key
+label `cheap-eyes`; OpenRouter sends the browser back to a listener on this computer's
+loopback address only (127.0.0.1 and ::1), which accepts the one answer that matches and
+then closes; the code is exchanged for the key at OpenRouter. With `--no-browser` you
+paste the code instead.
+
+cheap-eyes writes the key into no file of its own. `init` hands it to `claude mcp add`
+(Claude Code keeps it in its own settings file, `~/.claude.json`) or prints the client
+configuration with the key for you to paste; `cheap-eyes set` refuses to put a key into
+the settings file. The server reads the key from the environment variable
+`CHEAP_EYES_OPENROUTER_KEY`; the Claude Desktop extension keeps it in its own settings as
+a sensitive field.
+
+## What it keeps on your computer
+
+In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
+`state_dir` or `CHEAP_EYES_STATE_DIR` move it):
+
+- **Results:** `results/<id>.md` (the checked answer) and `results/<id>.check.json` (the
+  header, the paths or URLs of the files, sizes and line counts, the filters including
+  the `grep` pattern, the check report). For `dry_run` the `.md` holds the exact request
+  bodies, masked input and task included.
+- **Source copies:** `results/<id>.sources/` keeps the masked text as it was numbered for
+  the model, with the path or URL and a SHA-256 of the original: always for documents and
+  pages, for plain text files in `schema` mode only.
+- **Retention:** results and their source copies are deleted after
+  `results_retention_days` (default 14), and the oldest go first while the store is over
+  `results_max_mb` (default 500). This runs when the server starts and every hour while
+  it runs; a running job is never touched.
+- **Usage log:** `usage.jsonl`, one line per job: time, mode, alias, models, file names
+  and sizes (a page by its host only), tokens, cost and status. Never the task, the file
+  content or the answer. It is not pruned; the daily budget is counted from it.
+- **Picked models:** `models.json` (the ids, the price cap, the test results) and
+  `probe/` with the built-in test text.
+- **Exports:** only when you set `write_roots` and then `export_dir` or a job's
+  `export_to`: copies of results inside `write_roots`, listed in `exports.jsonl`.
+  `export_retention_days` (default 0 = never) lets the server delete its own unmodified
+  exports.
+- **HTTP token:** `token`, the secret of `cheap-eyes serve --http` (mode 0600; on Windows
+  the rights of your user profile protect it).
+
+The settings file is written only by you, `cheap-eyes set` and `cheap-eyes init` (the
+read folders). `cheap-eyes hook install` writes one entry into Claude Code's
+`settings.json`. Logs go to the standard error stream only, never to a file of their own.
+
+## HTTP mode
+
+With `cheap-eyes serve --http` (also the Docker image and the Home Assistant app) the
+files are read on the machine that runs the server, and the model calls go out under the
+key of whoever runs it. Every request needs the token. The server logs one line for each
+error answer other than 404; the token, the request path and the request body are never
+logged.
+
+## What your AI client receives
+
+Results, quotes, file names, paths and every other tool answer go to the MCP client you
+connected cheap-eyes to, such as Claude Code or Claude Desktop. What that client does
+with them is governed by its own privacy policy.
+
+## Contact
+
+Questions about this policy: [GitHub issues](https://github.com/st412m/cheap-eyes/issues).

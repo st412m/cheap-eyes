@@ -129,6 +129,30 @@ gets the tool list, and every call answers with the error and what to fix.
 | `hook.max_bytes` | `30720` | Threshold for the [hook](hook.md). |
 | `time.default_tz` | `UTC` | How to read log timestamps that carry no offset. |
 
+### Without a price cap
+
+`max_price_usd_per_mtok` has no default: the cap is your choice. While it is not set:
+
+- models named in `models` run without one: a request may go to any ZDR endpoint of the
+  model at that endpoint's price, and the daily budget reserves for each call at the
+  model's most expensive ZDR price;
+- picked models (no `models` in the settings) still run under the built-in cap in $1 /
+  out $4 per 1M tokens.
+
+`eyes_stats` and the end of `cheap-eyes init` then show a `price cap: not set` line, and
+every `eyes_run` header whose requests went out without a cap shows `no price cap set`,
+so the agent can tell you. To set one (USD per 1M input and output tokens):
+
+```sh
+cheap-eyes set max_price_usd_per_mtok 0.5 2
+```
+
+or in the settings file `"max_price_usd_per_mtok": { "in": 0.5, "out": 2 }`. In the Home
+Assistant app it is the **Price cap** option (both halves). The Claude Desktop extension
+has no field for it: put the line into the settings file that `eyes_stats` names. With a
+cap, an id counts only when one of its ZDR endpoints fits it and every request carries it
+as `provider.max_price`; see [models](models.md#price-cap).
+
 ## Environment variables
 
 | Variable | |

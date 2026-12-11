@@ -85,6 +85,18 @@ export function settingAction(field, loaded = {}, example = '<value>') {
   return `run \`cheap-eyes set ${field} ${example}\` and restart the server`;
 }
 
+// max_price_usd_per_mtok: the extension has no field for it, so its settings file is
+// named; no environment variable carries it.
+export function capAction(loaded = {}) {
+  const ui = loaded.settingsUi;
+  if (ui === EXTENSION_UI) {
+    return `the extension has no field for it: add "max_price_usd_per_mtok": {"in": <usd>, "out": <usd>} (USD per 1M tokens) to ${loaded.writeTarget ?? 'the settings file'} and restart the extension`;
+  }
+  if (ui === HA_APP_UI) return `fill both halves of Price cap (USD per 1M tokens) in ${ui} and restart the app`;
+  if (ui) return settingAction('max_price_usd_per_mtok', loaded);
+  return 'run `cheap-eyes set max_price_usd_per_mtok <in> <out>` (USD per 1M tokens, e.g. `cheap-eyes set max_price_usd_per_mtok 1 4`) and restart the server';
+}
+
 // read_roots: the same order, worded for adding a folder; when the default project
 // folder was refused, why, and the other way to get one.
 export function rootsAction(loaded = {}, delimiter = path.delimiter) {

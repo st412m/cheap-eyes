@@ -241,6 +241,16 @@ model in use passed its checks on your own jobs. If your OpenRouter account's
 Guardrails don't allow a model, cheap-eyes skips it and marks it `blocked by account`.
 Allow it at openrouter.ai → Guardrails if you want it used.
 
+**Price cap.** `max_price_usd_per_mtok` has no default. Without it, a model you name runs
+on any of its ZDR endpoints at that endpoint's price, and the daily budget reserves at the
+model's most expensive ZDR price; picked models still use the built-in in $1 / out $4.
+`eyes_stats` and every uncapped `eyes_run` header say so. To set a cap (USD per 1M input
+and output tokens):
+
+```sh
+cheap-eyes set max_price_usd_per_mtok 0.5 2
+```
+
 With cheap models a job costs fractions of a cent. Your key's own daily limit on
 OpenRouter is the real ceiling. On top of that, `daily_budget_usd` (default $1 a day)
 stops calls before they would go over. More:
@@ -298,6 +308,15 @@ More: [troubleshooting](https://github.com/st412m/cheap-eyes/blob/main/docs/trou
 
 More: [security](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md).
 
+## Privacy
+
+No telemetry, no account of its own, nothing sent to the authors. Your masked file text
+and task go to OpenRouter under your own key, with Zero Data Retention required in every
+request; pages you name are fetched by the server. Results and source copies stay in the
+local state folder and are deleted after `results_retention_days`; the usage log holds
+no content. Details:
+[PRIVACY.md](https://github.com/st412m/cheap-eyes/blob/main/PRIVACY.md).
+
 ## Links
 
 - [Documentation](https://github.com/st412m/cheap-eyes/tree/main/docs) —
@@ -315,6 +334,7 @@ More: [security](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md
   [internals](https://github.com/st412m/cheap-eyes/blob/main/docs/internals.md)
 - [Home Assistant app](https://github.com/st412m/cheap-eyes/blob/main/ha-addon/cheap_eyes/DOCS.md)
 - [Changelog](https://github.com/st412m/cheap-eyes/blob/main/CHANGELOG.md)
+- [Privacy policy](https://github.com/st412m/cheap-eyes/blob/main/PRIVACY.md)
 
 ## Prior art
 

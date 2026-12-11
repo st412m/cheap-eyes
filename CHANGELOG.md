@@ -13,6 +13,16 @@
   from the server or the SDK: method, status, reason, JSON-RPC method,
   `MCP-Protocol-Version`. 404s stay silent (scanner traffic). Never the token, the path
   or the body. See [troubleshooting](docs/troubleshooting.md#http-error-lines-in-the-log).
+- **Price cap notice.** `max_price_usd_per_mtok` stays without a default. While it is not
+  set, `eyes_stats` and the end of `cheap-eyes init` show a `price cap: not set` line
+  (what runs without one and how to set it in this setup), and every `eyes_run` header
+  whose requests carry no `max_price` shows `no price cap set`. Picked models keep the
+  built-in in $1 / out $4. See
+  [without a price cap](docs/configuration.md#without-a-price-cap).
+- **Privacy policy.** [PRIVACY.md](PRIVACY.md): what goes to OpenRouter and to the pages
+  you name, how Zero Data Retention is requested, the sign-in, what is kept locally and
+  for how long. Linked from the README, the Home Assistant app and the extension
+  manifest (`privacy_policies`, with OpenRouter's policy).
 - `@modelcontextprotocol/server` 2.5.0 (adds the dependency `@opentelemetry/api`,
   Apache-2.0).
 

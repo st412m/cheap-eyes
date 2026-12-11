@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { capAction } from './actions.js';
 import { InputError } from './errors.js';
 import { hasFreeSuffix, refusedSuffix } from './model-ids.js';
 import { fmtPrice, screenIds } from './models.js';
@@ -47,6 +48,24 @@ export function capFor(config) {
 // The settings an auto job runs with: the cap in force for picked models.
 export function autoConfig(config) {
   return { ...config, max_price_usd_per_mtok: capFor(config) };
+}
+
+const UNCAPPED = "a request may go to any ZDR endpoint of the model at that endpoint's price, and the budget reserve is computed at its most expensive ZDR price";
+
+/**
+ * eyes_stats and init: what runs without max_price_usd_per_mtok and how to set it;
+ * null when it is set. `loaded`: the result of loadConfig, for the action.
+ */
+export function noCapText(config, loaded = {}) {
+  if (config.max_price_usd_per_mtok) return null;
+  const what = Object.keys(config.models).length === 0 ? `the picked models run under the built-in cap ${capText(BUILTIN_CAP)}; models named in the settings would run without one: ${UNCAPPED}` : UNCAPPED;
+  return `price cap: not set (max_price_usd_per_mtok); ${what}; to set one: ${capAction(loaded)}`;
+}
+
+// The eyes_run header line when the requests carry no provider.max_price; null otherwise.
+// `config`: the settings the job ran with (picked models: autoConfig).
+export function noCapLine(config) {
+  return config.max_price_usd_per_mtok ? null : 'no price cap set: requests may go to any ZDR endpoint of the model at its price (eyes_stats says how to set one)';
 }
 
 export function autoChoice(ids) {
