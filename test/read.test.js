@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { readSource } from '../src/input/extract.js';
+import { readSource } from './readers.js';
 import { tmpDir } from './helpers.js';
 
 const CONFIG = { max_file_bytes: 2e6, max_doc_bytes: 5e7, extract_timeout_s: 60 };

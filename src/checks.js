@@ -28,9 +28,11 @@ export function stripFence(text) {
 /**
  * What one chunk carried: `has(name, n)`, `text(name, n)`, `page(name, n)` (a PDF
  * page; null without a page table), `place(name, n)` (from the sections; null outside
- * them), and the name to use when a single-file answer omits it.
+ * them), and the name to use when a single-file answer omits it. `folds`: name →
+ * [{ first, from, to }] of collapsed repeats; a line in a run counts as carried when
+ * its first line is, and its text is the first line's.
  */
-export function chunkView(chunk, sources, singleName, pages = new Map(), places = new Map()) {
+export function chunkView(chunk, sources, singleName, pages = new Map(), places = new Map(), folds = new Map()) {
   const sets = new Map();
   for (const [name, ranges] of Object.entries(chunk.lines)) {
     const set = new Set();
@@ -70,6 +72,19 @@ export function chunkView(chunk, sources, singleName, pages = new Map(), places 
     const n = att.some((s) => s.start <= from && from <= s.end) ? to : from;
     return { outside: `L${n} is not inside attachment ${written}` };
   };
+  const foldOf = (name, n) => {
+    const list = folds?.get(name);
+    if (!list) return null;
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].to < n) lo = mid + 1;
+      else if (list[mid].from > n) hi = mid - 1;
+      else return list[mid];
+    }
+    return null;
+  };
   return {
     singleName,
     names,
@@ -84,10 +99,15 @@ export function chunkView(chunk, sources, singleName, pages = new Map(), places 
       return r.outside ?? unknownText;
     },
     has(name, n) {
-      return sets.get(name)?.has(n) ?? false;
+      const set = sets.get(name);
+      if (!set) return false;
+      if (set.has(n)) return true;
+      const f = foldOf(name, n);
+      return f !== null && set.has(f.first);
     },
     text(name, n) {
-      return sources.get(name)?.get(n - 1);
+      const f = foldOf(name, n);
+      return sources.get(name)?.get((f ? f.first : n) - 1);
     },
     page(name, n) {
       return pageOf(pages.get(name), n);
@@ -505,8 +525,8 @@ function keyOf(file, line) {
  * (file, line) an earlier chunk already covered is dropped.
  * `outs[i]` may be null for a chunk that did not finish.
  */
-export function checkJob({ mode, chunks, outs, sources, pages, places, singleName, spanText }) {
-  const views = chunks.map((c) => chunkView(c, sources, singleName, pages, places));
+export function checkJob({ mode, chunks, outs, sources, pages, places, folds, singleName, spanText }) {
+  const views = chunks.map((c) => chunkView(c, sources, singleName, pages, places, folds));
   if (mode === 'extract') {
     const items = [];
     const seen = new Set();

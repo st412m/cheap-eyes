@@ -27,14 +27,72 @@ answer (the steps are in [internals](internals.md#how-it-works)).
 | `files` | Absolute paths or globs inside `read_roots`, or `http(s)` URLs. `#L100-L400` range on a single file. HTML, PDF, Word, RTF, PowerPoint, OpenDocument text and presentations, EPUB, FB2 and mail are read as text; spreadsheets are refused: see [formats](formats.md). |
 | `grep` | `{pattern, context = 3, ignore_case}` — send only matching windows. Runs in a worker, 5 s per batch of lines. Required for mode `grep`. A plain text file is filtered while it is read, so a file far over `max_job_bytes` passes when the matches fit ([file size limits](configuration.md#file-size-limits)). |
 | `time` | `{since, until, tz}` (ISO 8601) — keep log lines whose timestamp is in the window. Continuation lines (tracebacks) stay with their stamped line; a file with no recognised timestamp is an error. Recognises ISO 8601, `YYYY-MM-DD HH:MM:SS[.mmm]`, syslog `Mon DD HH:MM:SS` and journalctl short-iso. |
+| `collapse` | `true`: a run of consecutive kept lines that are equal once digits, hex runs (6+ characters), UUIDs and timestamps are normalised is sent once, followed by `… repeated N more times (lines A–B)`. See [collapse](#collapse). Default `false`. |
 | `export_to` | Also copy the result here (inside `write_roots`). |
 | `overwrite` | Replace an earlier export of this server at that path. |
 | `max_tokens` | Output cap per chunk, capped by the model's ZDR limit. Default per mode: `extract` 16000, `schema` 8000, `draft` and `edits` 4096. Always sent, so the budget reservation is a real ceiling. |
-| `dry_run` | Run steps 1–4, store the exact request bodies as the result, call no model (only the public ZDR list is fetched to size the chunks). This is how you audit what would be sent. |
+| `dry_run` | Run steps 1–4, store the exact request bodies as the result, call no model (only the public ZDR list is fetched to size the chunks). This is how you audit what would be sent. The header shows the [cost estimate](#cost-estimate-and-confirm). |
+| `confirm` | `true`: run even when the estimated cost is over `confirm_over_usd`. See [cost estimate and confirm](#cost-estimate-and-confirm). |
 | `async` | Return the result id at once; poll `eyes_result`. |
 
 In mode `grep`, `dry_run` is refused and `async` is ignored (the job finishes at
 once).
+
+### Collapse
+
+`collapse: true` folds repeated lines after masking and the filters (`#L`, `time`,
+`grep` with its context), before the lines are numbered for the model. Two kept lines
+fold when they are next to each other in the file and equal once these are replaced:
+UUIDs, timestamps (ISO 8601 and syslog `Mon DD HH:MM:SS`), hex runs of 6 or more
+characters with a digit (`0x7ffe12ab`, hashes), and every other run of digits. The
+first line of a run is sent with its own number; the rest are not sent:
+
+```text
+L2| 2026-09-26 10:00:01 WARN retry 1 for job [uuid]
+… repeated 4 more times (lines 3–6)
+L7| 2026-09-26 10:00:06 ERROR gave up
+```
+
+Lines on two sides of a `grep` gap never fold together, and a run stops at a page or
+section marker of a document. The header shows `collapse: N lines folded into M` (N
+lines in M runs, first lines included); `check.json` has the same under
+`filters.collapse` and per file `lines_folded` and `runs_folded`. Refs keep the
+file's line numbers: a quote or ref to a folded line (L4 above) is checked against the
+run's first line, the text the model saw. Mask counts cover only the lines sent. A
+large repetitive log that is over `max_job_bytes` may fit with `collapse`.
+
+### Cost estimate and confirm
+
+Before any model call the server estimates the job on its primary model:
+
+- **input tokens**: UTF-8 bytes / 3 of the system prompt, the task and each chunk (the
+  same estimate that sizes the chunks; conservative for Cyrillic);
+- **low**: the input tokens at the cheapest ZDR prompt price of the model (within the
+  price cap), no output;
+- **high**: per chunk, the input at the highest ZDR prompt price plus
+  `max_completion_tokens` at the highest completion price, plus the per-request price;
+  with a price cap, every price is at most the cap. This is what the daily budget
+  reserves, so the real cost stays under it unless a chunk is re-split or a fallback
+  model answers.
+
+`dry_run` shows it in the header — `est. cost $0.0012–$0.0480 on vendor/model; 2
+chunks, ~14000 input tokens, 41000 kept bytes` — and in `check.json` under
+`estimate` (`kept_bytes`, `input_tokens`, `chunks`, `model`, `low`, `high`,
+`max_completion_tokens`, `confirm_over_usd`, `method`). Before the models are picked
+only the upper end within the built-in cap is known.
+
+A job whose upper end is over `confirm_over_usd` (default $0.25; see
+[configuration](configuration.md#fields)) is refused before any model call and before a
+result is created:
+
+```text
+confirm needed: est. cost $0.0040–$0.4900 on vendor/model; 1 chunk, ~2900 input tokens, 8400 kept bytes; the upper estimate is over confirm_over_usd $0.2500. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true
+```
+
+The agent can show you the estimate and repeat the call with `confirm: true`. A lower
+`max_tokens` also lowers the upper end. `confirm` does not lift `daily_budget_usd`: a
+confirmed job is still refused when its reservation does not fit the day's budget.
+Mode `grep` costs nothing and never needs it.
 
 ### A chunk cut short
 

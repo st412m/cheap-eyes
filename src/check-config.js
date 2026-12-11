@@ -168,6 +168,7 @@ export async function checkConfig(opts = {}) {
   else out.push(`price cap:      none${note('max_price_usd_per_mtok')}`);
   out.push(`max context:    ${c.max_context ?? 'live (from OpenRouter)'}${note('max_context')}`);
   out.push(`daily budget:   ${c.daily_budget_usd === null ? 'off (null)' : `$${c.daily_budget_usd}`}${note('daily_budget_usd')}`);
+  out.push(`confirm over:   ${c.confirm_over_usd === null ? 'off (null): no job needs confirm' : `$${c.confirm_over_usd} (a job estimated above it needs confirm: true)`}${note('confirm_over_usd')}`);
   out.push(
     `limits:         plain text file ${c.max_scan_bytes} B (max_scan_bytes), job ${c.max_job_bytes} B, ${c.max_files} files, concurrency ${c.concurrency}, timeout ${c.timeout_s} s${note('max_scan_bytes', 'max_job_bytes', 'max_files', 'concurrency', 'timeout_s')}`,
   );

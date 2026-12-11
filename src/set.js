@@ -25,6 +25,7 @@ const NUMBERS = new Set([
   'concurrency',
   'timeout_s',
   'daily_budget_usd',
+  'confirm_over_usd',
   'hook.max_bytes',
   'max_price_usd_per_mtok.in',
   'max_price_usd_per_mtok.out',
@@ -98,8 +99,9 @@ export function settingValue(key, words, { cwd = process.cwd(), platform = proce
     throw new ConfigError(`${key} takes on or off, got "${w}"`);
   }
   if (kind === 'number') {
-    if (key === 'daily_budget_usd' && w.toLowerCase() === 'off') return null;
-    if (!/^-?\d+(?:\.\d+)?$/.test(w)) throw new ConfigError(`${key} takes a number${key === 'daily_budget_usd' ? ' of USD or "off"' : ''}, got "${w}"`);
+    const usd = key === 'daily_budget_usd' || key === 'confirm_over_usd';
+    if (usd && w.toLowerCase() === 'off') return null;
+    if (!/^-?\d+(?:\.\d+)?$/.test(w)) throw new ConfigError(`${key} takes a number${usd ? ' of USD or "off"' : ''}, got "${w}"`);
     return Number(w);
   }
   return w;

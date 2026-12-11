@@ -14,7 +14,7 @@ const PDF = path.join(ROOT, 'test', 'fixtures', 'formats', 'text.pdf');
 
 test('a PDF read through readSource: CJK text extracts, no @napi-rs file is loaded, stdout stays clean', (t) => {
   t.diagnostic(`@napi-rs/canvas in node_modules: ${fs.existsSync(path.join(ROOT, 'node_modules', '@napi-rs', 'canvas'))}`);
-  const ext = pathToFileURL(path.join(ROOT, 'src', 'input', 'extract.js')).href;
+  const ext = pathToFileURL(path.join(ROOT, 'test', 'readers.js')).href;
   const script = `
     import { createRequire } from 'node:module';
     import { readSource } from ${JSON.stringify(ext)};

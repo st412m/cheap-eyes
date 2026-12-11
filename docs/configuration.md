@@ -114,6 +114,7 @@ gets the tool list, and every call answers with the error and what to fix.
 | `max_context` | live | Optional cap on the context used for chunking. |
 | `allow_raw_model_ids` | `false` | Let `eyes_run.model` take a raw OpenRouter id instead of an alias. |
 | `daily_budget_usd` | `1.0` | Local cap per UTC day; `null` switches it off explicitly. |
+| `confirm_over_usd` | `0.25` | A job whose estimated cost (the upper end, what the daily budget reserves) is over this is refused before any model call, with the estimate, until it is repeated with `confirm: true`. `null` switches it off. See [cost estimate and confirm](tools.md#cost-estimate-and-confirm). |
 | `max_scan_bytes` | 1 GiB | Plain text without a UTF-16 BOM, local files and URLs served as text: the largest the server reads. A file over it is refused by its size before it is read, a URL when its body crosses it. See [file size limits](#file-size-limits). |
 | `text_charset_fallback` | `windows-1251` | Plain text whose first 64 KiB are not valid UTF-8 is decoded in this charset. Any WHATWG encoding label (`koi8-r`, `iso-8859-5`, `windows-1252`, …); `null`, `""` or `"off"` switch it off. See [charset of plain text](#charset-of-plain-text). |
 | `max_file_bytes` | 2 MB | The text extracted from a document, attachments included; for UTF-16 text files and fetched pages, which are read whole, the file. |
@@ -227,6 +228,7 @@ the settings file, `CHEAP_EYES_TEXT_CHARSET_FALLBACK`, or the option
 | `CHEAP_EYES_OPENROUTER_KEY` | The OpenRouter key; never logged, echoed or put in error messages. |
 | `CHEAP_EYES_READ_ROOTS` | `read_roots`: absolute paths joined by `;` on Windows, `:` elsewhere. |
 | `CHEAP_EYES_DAILY_BUDGET_USD` | `daily_budget_usd`: a positive number, or `off`. |
+| `CHEAP_EYES_CONFIRM_OVER_USD` | `confirm_over_usd`: a positive number, or `off`. |
 | `CHEAP_EYES_MAX_SCAN_BYTES` | `max_scan_bytes`: a positive whole number of bytes. |
 | `CHEAP_EYES_TEXT_CHARSET_FALLBACK` | `text_charset_fallback`: a WHATWG encoding label, or `off`. |
 | `CHEAP_EYES_CONFIG` | Path of the settings file; wins over the other locations. |

@@ -171,12 +171,17 @@ class GitIgnore {
   }
 }
 
+// README section on installing next to the client; the anchor is kept stable.
+export const LOCAL_INSTALL_URL = 'https://github.com/st412m/cheap-eyes#local-install';
+const REMOTE_ONLY = `a remote cheap-eyes server reads only files on its own machine; to read files on your computer, install cheap-eyes locally next to your client: ${LOCAL_INSTALL_URL}`;
+
 /**
- * Expand and guard `entries`.
+ * Expand and guard `entries`. `remote`: the server is reached over HTTP, so a path
+ * it does not have is likely on the client's machine; those refusals say so.
  * Returns { files: [{ real, root, rel, range }], skipped: [{ path, reason }] }.
  * Files carry `rel` (POSIX, relative to their root) and `root` ({ index, real, kind }).
  */
-export async function expandFiles(entries, { config, platform = process.platform, roots, rootsHint }) {
+export async function expandFiles(entries, { config, platform = process.platform, roots, rootsHint, remote = false }) {
   const api = pathApi(platform);
   roots ??= await resolveRoots(config.read_roots);
   const denied = makeDenyMatcher(config.deny_globs);
@@ -198,10 +203,12 @@ export async function expandFiles(entries, { config, platform = process.platform
 
   // A path outside every root: the roots in force and how to add one.
   const action = rootsHint ?? rootsAction();
+  const ifOnClient = remote ? `. If the file is on your computer, not on this server: ${REMOTE_ONLY}` : '';
+  const onClient = (what) => new InputError(`${what} — the file is probably on your machine: ${REMOTE_ONLY}`, { reason: 'not on this server' });
   const guardRoot = (p) => {
     const root = lexicalRoot(p, roots, platform);
-    if (!root && config.read_roots.length === 0) throw new InputError(`no read roots: file paths are refused (${p}); URLs work. To add one: ${action}`);
-    if (!root) throw new InputError(`outside read roots: ${p}; read roots: ${rootsInForce(config.read_roots)}. To add one: ${action}`);
+    if (!root && config.read_roots.length === 0) throw new InputError(`no read roots: file paths are refused (${p}); URLs work. To add one: ${action}${ifOnClient}`);
+    if (!root) throw new InputError(`outside read roots: ${p}; read roots: ${rootsInForce(config.read_roots)}. To add one: ${action}${ifOnClient}`);
     if (root.kind === 'missing') throw new InputError(`read root missing: ${root.given} (${root.error}); refused: ${p}`);
     return root;
   };
@@ -219,6 +226,7 @@ export async function expandFiles(entries, { config, platform = process.platform
     }
     if (platform !== 'win32' && WINDOWS_PATH_RE.test(raw)) {
       const { path: p } = parseRange(raw);
+      if (remote) throw onClient(`Windows path refused: ${p} is a Windows path, but this server runs on ${platform}`);
       throw new InputError(
         `Windows path refused: ${p} is a Windows path (${p.startsWith('\\') ? 'UNC' : 'drive letter'}), but this server runs on another machine (${platform}) and cannot open it; give the path as the server sees it, inside a read root; read roots: ${rootsInForce(config.read_roots)}`,
       );
@@ -255,7 +263,7 @@ export async function expandFiles(entries, { config, platform = process.platform
     }
 
     const { dir, pattern } = splitGlob(p, platform);
-    if (pattern === null) throw new InputError(`file not found: ${p}`);
+    if (pattern === null) throw remote ? onClient(`file not found on this server: ${p}`) : new InputError(`file not found: ${p}`);
     if (range) throw new InputError(`a line range is not allowed on a glob: ${raw}`);
     const lexRoot = guardRoot(dir);
     if (lexRoot.kind !== 'dir') throw new InputError(`glob must start inside a read root directory: ${p}`);
@@ -263,6 +271,7 @@ export async function expandFiles(entries, { config, platform = process.platform
     try {
       cwd = await fs.realpath(dir);
     } catch (e) {
+      if (remote) throw onClient(`glob base not found on this server: ${dir} (${e.code ?? e.message})`);
       throw new InputError(`glob base not found: ${dir} (${e.code ?? e.message})`);
     }
     if (!realRoot(cwd, roots, platform)) throw new InputError(`glob base resolves outside read roots: ${dir}`);

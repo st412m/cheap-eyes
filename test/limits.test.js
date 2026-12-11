@@ -62,7 +62,7 @@ test('a plain text file over max_job_bytes, under max_scan_bytes: passes with gr
   assert.equal(r.files[0].bytes, fs.statSync(log).size);
   await refused(
     prepareInput({ mode: 'extract', task: 't', files: [log] }, { config: c }),
-    /^kept text after filters over max_job_bytes: more than 20480 bytes by line \d+ of .*big\.log \(stopped reading\); narrow it with grep, time or a #L range, or raise max_job_bytes$/,
+    /^kept text after filters over max_job_bytes: more than 20480 bytes by line \d+ of .*big\.log \(stopped reading\); narrow it with grep, time, a #L range or collapse: true \(repeated lines\), or raise max_job_bytes$/,
     'kept text over max_job_bytes',
   );
 });
@@ -231,4 +231,25 @@ test('Home Assistant app: the options map to text_charset_fallback', { skip: !HA
     assert.equal(out.text_charset_fallback, written, String(given));
     assert.equal(parseConfig(out, { platform: 'linux' }).text_charset_fallback, resolved, String(given));
   }
+});
+
+test('Home Assistant app: confirm_over_usd option defaults to the server default and may be empty', () => {
+  const yaml = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'config.yaml'), 'utf8');
+  assert.equal(Number(/\n {2}confirm_over_usd: ([\d.]+)\n/.exec(yaml)[1]), parseConfig({}).confirm_over_usd);
+  assert.match(yaml, /\n {2}confirm_over_usd: float\(0\.0001,\)\?\n/);
+  const tr = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'translations', 'en.yaml'), 'utf8');
+  assert.match(tr, /\n {2}confirm_over_usd:\n {4}name: /);
+});
+
+test('Home Assistant app: the options map to confirm_over_usd; empty is null (off)', { skip: !HAS_JQ && 'jq is not installed' }, () => {
+  const options = { read_roots: ['/share'], models: [], defaults: {}, max_price_usd_per_mtok: {}, daily_budget_usd: 1, results_retention_days: 14, export_retention_days: 0, time_default_tz: 'UTC', url_input: true, log_level: 'info' };
+  const map = (o) => {
+    const r = spawnSync('jq', [JQ], { input: JSON.stringify(o), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal(parseConfig(map({ ...options, confirm_over_usd: 0.5 }), { platform: 'linux' }).confirm_over_usd, 0.5);
+  const cleared = map(options);
+  assert.equal(cleared.confirm_over_usd, null);
+  assert.equal(parseConfig(cleared, { platform: 'linux' }).confirm_over_usd, null);
 });

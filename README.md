@@ -253,7 +253,9 @@ cheap-eyes set max_price_usd_per_mtok 0.5 2
 
 With cheap models a job costs fractions of a cent. Your key's own daily limit on
 OpenRouter is the real ceiling. On top of that, `daily_budget_usd` (default $1 a day)
-stops calls before they would go over. More:
+stops calls before they would go over, and a job estimated above `confirm_over_usd`
+(default $0.25) is refused with the estimate until the agent repeats it with
+`confirm: true`, so it can ask you first. `dry_run` shows the estimate. More:
 [models and spending](https://github.com/st412m/cheap-eyes/blob/main/docs/models.md).
 
 ## Limitations

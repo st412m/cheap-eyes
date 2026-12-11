@@ -88,7 +88,13 @@ export function toInputError(e, { name, config }) {
   }
 }
 
-async function run(input, opts, { name, config }) {
+/**
+ * Read one input whole through doclines extract: a guarded file path or a Buffer.
+ * Returns { lines, markers, sections, pageStarts, pagesWithoutText, format, encoding,
+ * bytes, sha256, warnings }; `markers`/`sections` are empty and `pageStarts` null
+ * for plain text.
+ */
+export async function readWhole(input, opts, { name, config }) {
   let r;
   try {
     r = await extract(input, {
@@ -117,17 +123,6 @@ async function run(input, opts, { name, config }) {
   };
 }
 
-/**
- * Read one already guarded file. Returns { lines, markers, sections, pageStarts,
- * pagesWithoutText, format, encoding, bytes, sha256, warnings }; `markers`/`sections`
- * are empty and `pageStarts` null for plain text.
- */
-export async function readSource(file, { name = file, config }) {
-  const st = await fs.stat(file);
-  if (!st.isFile()) throw new InputError(`not a regular file: ${name}`);
-  return run(file, {}, { name, config });
-}
-
 export function scanTooLarge(name, size, limit) {
   return new InputError(`file over max_scan_bytes: ${name} (${size} bytes > max_scan_bytes ${limit}); to read it, raise max_scan_bytes (grep, time and #L then narrow what goes to the model)`, {
     reason: 'file over max_scan_bytes',
@@ -148,7 +143,7 @@ async function headOf(file, n) {
 /**
  * Open one already guarded file: { reader } (an opened LineReader) for plain text in
  * UTF-8, refused over max_scan_bytes by its size before it is read; otherwise
- * { read } as readSource gives it. The format comes from doclines detect().
+ * { read } as readWhole gives it. The format comes from doclines detect().
  */
 export async function openSource(file, { name = file, config }) {
   const st = await fs.stat(file);
@@ -162,21 +157,15 @@ export async function openSource(file, { name = file, config }) {
     await reader.open();
     return { reader };
   }
-  return { read: await run(file, {}, { name, config }) };
+  return { read: await readWhole(file, {}, { name, config }) };
 }
 
 /**
- * Fetch one URL (see url.js) and read it like a file: format by content, the
- * extension of the final URL path and the Content-Type breaking ties. Adds { meta }
- * for the sources index: masked URL and final URL, content type, fetch time.
+ * A fetched URL (fetchUrl's answer) → { ext, meta }: the extension of the final URL
+ * path, which breaks format ties, and the sources index entry: masked URL and final
+ * URL, content type, fetch time.
  */
-export async function readUrlSource(url, { name, config, deps = {}, now = Date.now() }) {
-  const r = await fetchUrl(url, { config, deps });
-  const { ext, meta } = urlMeta(url, r, now);
-  return { ...(await run(r.buf, { ext, contentType: r.contentType }, { name, config })), meta };
-}
-
-function urlMeta(url, r, now) {
+export function urlMeta(url, r, now) {
   const ext = path.posix.extname(new URL(r.finalUrl).pathname);
   return { ext, meta: { url: maskedUrl(url), final_url: maskedUrl(r.finalUrl), content_type: r.contentType, fetched_at: new Date(now).toISOString() } };
 }
@@ -191,12 +180,12 @@ export function charsetOf(contentType) {
 /**
  * Fetch one URL and open it like a file: { reader, meta } (an opened LineReader) when
  * the body is plain text of a STREAM_TYPES type, capped by max_scan_bytes; otherwise
- * { read } as readUrlSource gives it, capped by max_url_bytes.
+ * { read } as readWhole gives it (with meta), capped by max_url_bytes.
  */
 export async function openUrlSource(url, { name, config, deps = {}, now = Date.now() }) {
   const r = await fetchUrl(url, { config, deps, stream: true });
   const { ext, meta } = urlMeta(url, r, now);
-  if (!r.body) return { read: { ...(await run(r.buf, { ext, contentType: r.contentType }, { name, config })), meta } };
+  if (!r.body) return { read: { ...(await readWhole(r.buf, { ext, contentType: r.contentType }, { name, config })), meta } };
   const body = r.body;
   let buf;
   try {
@@ -216,5 +205,5 @@ export async function openUrlSource(url, { name, config, deps = {}, now = Date.n
     throw e;
   }
   await body.close();
-  return { read: { ...(await run(buf, { ext, contentType: r.contentType }, { name, config })), meta } };
+  return { read: { ...(await readWhole(buf, { ext, contentType: r.contentType }, { name, config })), meta } };
 }

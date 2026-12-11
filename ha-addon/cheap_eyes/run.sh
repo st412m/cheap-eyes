@@ -29,6 +29,7 @@ fi
 # No models -> no defaults either (they would name aliases that do not exist): the
 # server then picks models itself on the first job and pins the pick in /data.
 # export_dir set -> it is also the only write root; empty -> export off.
+# confirm_over_usd empty -> null (off).
 # text_charset_fallback empty -> "off"; windows-1251, the server default, is left out:
 # a Node build without that charset then starts with the fallback off (check-config
 # says why) instead of refusing the settings.
@@ -41,6 +42,7 @@ jq '
     models: ((.models // []) | map({key: .alias, value: ({ids: (.ids | idlist)} + params(.reasoning))}) | from_entries),
     defaults: ((.defaults // {}) | with_entries(select(.value | nonempty))),
     daily_budget_usd: .daily_budget_usd,
+    confirm_over_usd: .confirm_over_usd,
     results_retention_days: .results_retention_days,
     export_retention_days: .export_retention_days,
     time: {default_tz: (if (.time_default_tz | nonempty) then .time_default_tz else "UTC" end)},

@@ -10,7 +10,7 @@ import { sectionOf } from 'doclines';
 import { Ledger } from '../src/budget.js';
 import { checkJob, chunkView, describeItem, parseQuoteLine } from '../src/checks.js';
 import { parseConfig } from '../src/config.js';
-import { readSource } from '../src/input/extract.js';
+import { readSource } from './readers.js';
 import { clearCatalogCache } from '../src/openrouter.js';
 import { placeOf, sectionChain } from '../src/place.js';
 import { eyesResult } from '../src/result-tool.js';

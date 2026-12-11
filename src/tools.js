@@ -48,10 +48,12 @@ export const eyesRunInput = z.strictObject({
     })
     .optional()
     .describe('Keep log lines whose timestamp is in the window'),
+  collapse: z.boolean().optional().describe('Send runs of repeated lines (equal up to digits, hex, UUIDs, timestamps) once with a count'),
   export_to: z.string().min(1).optional().describe('Also copy the result here (inside write_roots)'),
   overwrite: z.boolean().optional().describe('Replace an earlier export of this server'),
   max_tokens: z.number().int().positive().optional().describe('Output cap per chunk; default extract 16000, schema 8000, draft/edits 4096'),
-  dry_run: z.boolean().optional().describe('Build and store the request, do not call the model'),
+  dry_run: z.boolean().optional().describe('Build and store the request, do not call the model; shows the cost estimate'),
+  confirm: z.boolean().optional().describe('Run even when the estimated cost is over confirm_over_usd'),
   async: z.boolean().optional().describe('Return the result id at once; poll eyes_result'),
 });
 

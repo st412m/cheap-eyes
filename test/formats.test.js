@@ -8,7 +8,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { DoclinesError, FORMATS } from 'doclines';
-import { ALLOWED, printWarnings, READS, readSource, toInputError } from '../src/input/extract.js';
+import { ALLOWED, printWarnings, READS, toInputError } from '../src/input/extract.js';
+import { readSource } from './readers.js';
 import { tmpDir } from './helpers.js';
 
 const FX = path.join(import.meta.dirname, 'fixtures', 'formats');
@@ -253,7 +254,7 @@ test('doclines warnings never reach the job; the heap cap warning is printed onc
 });
 
 test('nothing extraction prints reaches stdout (the stdio MCP channel)', () => {
-  const ext = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'input', 'extract.js')).href;
+  const ext = pathToFileURL(path.join(import.meta.dirname, 'readers.js')).href;
   const script = `
     import { readSource } from ${JSON.stringify(ext)};
     for (const f of ['text.pdf', 'text.pptx', 'text.ppt', 'mail-mixed.eml', 'text.epub']) {

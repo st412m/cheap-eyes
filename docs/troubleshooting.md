@@ -64,6 +64,20 @@ taken as a default, the text says why (it is the home folder, contains it, or is
 drive root): open the client in a project folder, or name folders. URLs work without
 any read root. See [default read root](configuration.md#default-read-root).
 
+## A remote server says the file is probably on your machine
+
+*file not found on this server: <path> — the file is probably on your machine: a remote
+cheap-eyes server reads only files on its own machine; …* A server reached over HTTP
+(Docker, the Home Assistant app, a server on another computer) opens paths on its own
+file system only. A path from your computer — a Windows path on a Linux server, or a
+folder the server does not have — cannot be read there, and nothing is uploaded. Either
+copy the file to a folder the server reads (a read root, e.g. `/share` of the Home
+Assistant app) and give that path, give a URL, or install cheap-eyes locally next to
+your client: see [local install](../README.md#local-install). Both servers can be
+connected at once. A path outside the read roots gets the same advice as a possibility,
+since the server does not look there. A local (stdio) server keeps the plain
+`file not found` text.
+
 ## The model pick fails, or a pinned model stops working
 
 - *no model to pick: …* No candidate fits: no ZDR text model the account allows has
@@ -167,7 +181,14 @@ in the client (or remove the connector and add it again), then start a new chat.
   reference lists 402 for insufficient credits or quota). Raise the limit on
   openrouter.ai.
 
-In both cases `eyes_stats` shows today's spend, the local budget and reservations,
+- **Confirm needed.** `confirm needed: est. cost $…–$… on <model>; …; the upper
+  estimate is over confirm_over_usd $…` is not a budget refusal: nothing was spent and
+  no result was created. Repeat the call with `"confirm": true` to run it, narrow it
+  (`grep`, `time`, `#L`, `collapse`) or lower `max_tokens` to make it cheaper, or
+  change `confirm_over_usd` (`null` / `off` switches it off). `confirm` does not lift
+  `daily_budget_usd`. See [cost estimate and confirm](tools.md#cost-estimate-and-confirm).
+
+In every case `eyes_stats` shows today's spend, the local budget and reservations,
 the probes of the model pick, and the key's `limit`, `limit_remaining` and
 `usage_daily`.
 
@@ -180,7 +201,7 @@ Each size refusal names the limit it hit; nothing is ever truncated. See
 |---|---|---|
 | `file over max_scan_bytes` | A plain text file, by its size, before it is read (default 1 GiB). | Raise `max_scan_bytes`; `grep`, `time` and `#L` then narrow what goes to the model. |
 | `URL refused: <host> sent more than max_scan_bytes` | A URL served as plain text, read as a stream (default 1 GiB). | Raise `max_scan_bytes`; `grep` and `time` then narrow what goes to the model. |
-| `kept text after filters over max_job_bytes` | The lines left after `grep`, `time` and `#L`, as sent to the model (default 5 MB). | Narrow the input: a `grep` pattern, a `time` window, a `#L` range, fewer files. Or raise `max_job_bytes`. |
+| `kept text after filters over max_job_bytes` | The lines left after `grep`, `time` and `#L`, as sent to the model (default 5 MB). | Narrow the input: a `grep` pattern, a `time` window, a `#L` range, `collapse: true` for a log full of repeated lines, fewer files. Or raise `max_job_bytes`. |
 | `document over max_doc_bytes (raw size, images included)` | The raw size of a PDF, Word file, presentation and the like (default 50 MB). | Raise `max_doc_bytes`, or save the text part as a smaller file. |
 | `text extracted from the document over max_file_bytes` | The text extracted from a document (default 2 MB); images do not count. | Raise `max_file_bytes`, or split the document. |
 | `file over max_file_bytes` | UTF-16 text, which is read whole (default 2 MB). | Raise `max_file_bytes`, or save the file as UTF-8 (then `max_scan_bytes` applies). |

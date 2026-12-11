@@ -29,6 +29,7 @@ built-in test job and pins the ones that pass (see [Models](#models-and-guardrai
 | `defaults` | none | Only with `models`: the alias per mode (`extract`, `draft`, `edits`, `schema`) when a call names none. Each value must be an alias defined in `models` (e.g. `fast`); an unknown alias stops the app at start. An empty `schema` uses the `extract` alias. Ignored while `models` is empty. |
 | `max_price_usd_per_mtok` | none | Optional cap in USD per 1M tokens: an id counts only when one of its ZDR endpoints fits it, and every request carries it, so OpenRouter routes only to endpoints within it. Set both `in` and `out`, or neither. Picked models use in $1 / out $4 when it is not set. |
 | `daily_budget_usd` | `1.0` | Second line of defence: the server reserves the worst-case cost before every model call and refuses once the UTC day's spend would pass this. |
+| `confirm_over_usd` | `0.25` | A job whose estimated cost (the upper end: what the daily budget would reserve) is above this is refused before any model call with the estimate; the agent repeats it with `confirm: true`, so it can ask you first. Empty = off. |
 | `read_roots` | `/share`, `/media` | Folders (or single files) the server may read, as the app sees them: `/share/...` or `/media/...`. |
 | `export_dir` | empty | Empty: export off, the server writes only to its own `/data`. Set: result copies go there, and it is the only folder the server may write to. |
 | `results_retention_days` | `14` | How long the results store in `/data/results` keeps results (it is also capped at 500 MB, oldest first). |
@@ -187,6 +188,13 @@ More: [security](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md
   connector's tool list, then start a new chat.
 - **A call is refused with `daily budget exceeded`, or the key limit is reached.**
   `eyes_stats` shows today's spend, the budget and the key's remaining limit.
+- **`confirm needed: est. cost …`.** Nothing was spent: the job's upper estimate is over
+  `confirm_over_usd`. The agent repeats it with `confirm: true` (ask it to), or narrow
+  the job; clear the option to switch this off.
+- **`file not found on this server … the file is probably on your machine`.** The app
+  reads only its own folders (`/share`, `/media`). Copy the file there, give a URL, or
+  install cheap-eyes locally next to your client:
+  [local install](https://github.com/st412m/cheap-eyes#local-install).
 - **`no usable text layer (scanned PDF?)`.** The PDF is a scan; there is no OCR.
 - **`unsupported format: …` or `encrypted document`.** Spreadsheets, images, archives
   and password-protected files are not read. For a table use grep or code; for other

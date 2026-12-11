@@ -56,6 +56,27 @@
   raise, and the first two that `grep`, `time` and `#L` narrow the input. A job stops
   reading as soon as its kept lines pass `max_job_bytes`. See
   [troubleshooting](docs/troubleshooting.md#a-file-or-a-job-is-refused-as-too-large).
+- **Collapse repeats.** New `eyes_run` argument `collapse` (default `false`): a run of
+  consecutive kept lines that are equal once digits, hex runs, UUIDs and timestamps are
+  normalised is sent once, followed by `… repeated N more times (lines A–B)`. Applied
+  after masking and the filters; refs keep the file's line numbers, and a quote of a
+  folded line is checked against the run's first line. The header shows
+  `collapse: N lines folded into M`; `check.json` has `filters.collapse` and per file
+  `lines_folded` / `runs_folded`. See [collapse](docs/tools.md#collapse).
+- **Cost estimate and confirm.** `dry_run` shows the kept bytes, the estimated input
+  tokens, the chunks and a cost range for the chosen model from its ZDR prices (within
+  the price cap); `check.json` has it under `estimate` with the method. New setting
+  `confirm_over_usd` (default $0.25; `null`/`off` switches it off; `cheap-eyes set`,
+  `CHEAP_EYES_CONFIRM_OVER_USD`, the Home Assistant option of the same name): a job
+  whose upper estimate is over it is refused before any model call with the estimate
+  and the retry, the same arguments plus the new argument `confirm: true`. `confirm`
+  does not lift `daily_budget_usd`. `cheap-eyes bench` is not affected (it has
+  `--max-usd`). See [cost estimate and confirm](docs/tools.md#cost-estimate-and-confirm).
+- **Refusals that say what to do.** `kept text after filters over max_job_bytes` also
+  suggests `collapse: true`. A server reached over HTTP, given a path it does not have
+  (or a Windows path on another system), says the file is probably on the client's
+  machine and points to the [local install](README.md#local-install); a path outside its
+  read roots gets the same advice as a possibility. A stdio server keeps its wording.
 - **grep** runs in one worker per job, fed batches of lines; the 5 s pattern timeout
   applies per batch.
 - A `schema` job's source copy of a plain text file holds the lines sent to the model,
@@ -82,6 +103,11 @@
   `file too large`, `extracted text too large`, `document too large` or
   `job too large after filtering` needs the new texts.
 - Node.js older than 22.21 is no longer supported.
+- A job estimated above $0.25 now needs `confirm: true` (or `confirm_over_usd` raised or
+  set to `off`). With cheap models most jobs stay far below it; the expensive ones are
+  long documents with a large `max_tokens` on a pricey model.
+- `kept text after filters over max_job_bytes` and the not-found refusals of an HTTP
+  server have new wording.
 
 ## 0.3.0 — 2026-11-15
 

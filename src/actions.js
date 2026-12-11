@@ -8,6 +8,7 @@ import { envValue } from './config.js';
 const ENV_OF = {
   read_roots: 'CHEAP_EYES_READ_ROOTS',
   daily_budget_usd: 'CHEAP_EYES_DAILY_BUDGET_USD',
+  confirm_over_usd: 'CHEAP_EYES_CONFIRM_OVER_USD',
   max_scan_bytes: 'CHEAP_EYES_MAX_SCAN_BYTES',
   text_charset_fallback: 'CHEAP_EYES_TEXT_CHARSET_FALLBACK',
 };
@@ -77,7 +78,7 @@ export function proxySetting(ui) {
 export function settingAction(field, loaded = {}, example = '<value>') {
   const ui = loaded.settingsUi;
   if (ui === CONTAINER_UI) {
-    if (ENV_OF[field]) return CONTAINER_ENV(ENV_OF[field], field === 'daily_budget_usd' ? '<usd> (or off)' : example);
+    if (ENV_OF[field]) return CONTAINER_ENV(ENV_OF[field], field === 'daily_budget_usd' || field === 'confirm_over_usd' ? '<usd> (or off)' : example);
     return `mount a settings file into the container, set CHEAP_EYES_CONFIG to its path inside the container and set ${field} in it, ${RECREATE}`;
   }
   if (ui) return `set ${field} in ${ui}`;

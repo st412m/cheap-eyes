@@ -15,7 +15,7 @@ import { writeSources } from './sources.js';
 import { assignNames, chunkBlocks, estimateTokens, fileHeader, fileItems, splitChunk } from './input/render.js';
 import { resolveTimeOptions } from './input/timefilter.js';
 import { Masker } from './mask.js';
-import { capMaxTokens, loadAccount, maxPriceOf, noUsableModel, promptCost, screenIds, summarizeZdr, worstCaseCost } from './models.js';
+import { capMaxTokens, fitsCap, loadAccount, maxPriceOf, noUsableModel, promptCost, screenIds, summarizeZdr, worstCaseCost } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
 import { autoConfig, capFor, capText, noCapLine, peekAuto, PICK_HINT, pickCandidates, pickModels, readPin, resolveAuto, setAsidePin, underPickLock, usesAuto } from './pick.js';
 import { placeOf } from './place.js';
@@ -90,7 +90,15 @@ function keepsSource(f, read, mode) {
 }
 
 // `rootsHint`: the action for a path outside the read roots (actions.js rootsAction).
-export async function prepareInput(args, { config, platform = process.platform, now = Date.now(), urlDeps, rootsHint }) {
+// Lines in folded runs, first lines included.
+function foldedLines(folds) {
+  let n = 0;
+  for (const f of folds.values()) n += f.to - f.from + 2;
+  return n;
+}
+
+// `remote`: the server is reached over HTTP (see expandFiles).
+export async function prepareInput(args, { config, platform = process.platform, now = Date.now(), urlDeps, rootsHint, remote = false }) {
   const { mode } = args;
   if (args.grep) compileCheck(args.grep.pattern, args.grep.ignore_case);
   // Refused before any file is read.
@@ -98,7 +106,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
   const timeOpts = args.time ? resolveTimeOptions(args.time, config.time.default_tz) : null;
 
   // 1. expand and guard
-  const { files, skipped } = await expandFiles(args.files, { config, platform, rootsHint });
+  const { files, skipped } = await expandFiles(args.files, { config, platform, rootsHint, remote });
 
   // 2. read, each source line by line (scan.js): range → time, then 3. mask every
   // candidate line, then grep over the masked text only (grep on raw text would let a
@@ -135,6 +143,8 @@ export async function prepareInput(args, { config, platform = process.platform, 
           context: args.grep?.context ?? 3,
           keepAll: keep && !reader,
           budget,
+          collapse: Boolean(args.collapse),
+          breaks: read.markers.length ? new Set(read.markers.map((m) => m.at + 1)) : null,
         });
         // The source copy's sha256 covers the whole file.
         if (reader && keep && !reader.complete) await reader.drain();
@@ -142,7 +152,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
         await reader?.close();
       }
       if (reader) Object.assign(read, { bytes: reader.complete ? reader.bytes : reader.size, sha256: reader.sha256 });
-      blocks.push({ file: f, nums: s.nums, masked: s.masked, all: s.all, total: s.total, matches: s.matches, encoding: read.encoding, encodingNote: read.encodingNote ?? null, bytes: read.bytes, read, keep });
+      blocks.push({ file: f, nums: s.nums, masked: s.masked, folds: s.folds, all: s.all, total: s.total, matches: s.matches, encoding: read.encoding, encodingNote: read.encodingNote ?? null, bytes: read.bytes, read, keep });
     }
   } finally {
     grep?.close();
@@ -160,15 +170,17 @@ export async function prepareInput(args, { config, platform = process.platform, 
   const sources = new Map(); // name → Map(0-based line → masked text), what the checks compare against
   const pages = new Map(); // name → first line of each page (PDF), for the `page` field
   const places = new Map(); // name → doclines sections, for refs shown as L12 (slide 3)
+  const folds = new Map(); // name → [{ first, from, to }] of collapsed repeats, for the checks
   const warnings = [];
   blocks.forEach((b, i) => {
     b.name = names[i];
     sources.set(b.name, b.masked);
     if (b.read.pageStarts) pages.set(b.name, b.read.pageStarts);
     if (b.read.sections.length) places.set(b.name, b.read.sections);
+    if (b.folds.size) folds.set(b.name, [...b.folds].map(([first, f]) => ({ first, ...f })));
     if (b.read.pagesWithoutText.length) warnings.push(`${b.name}: pages without text layer: ${pageRanges(b.read.pagesWithoutText)}`);
     if (b.nums.length === 0) empty.push(b.name);
-    else kept.push({ name: b.name, items: fileItems({ nums: b.nums, masked: b.masked, total: b.total, filtered, markers: b.read.markers, sections: b.read.sections }) });
+    else kept.push({ name: b.name, items: fileItems({ nums: b.nums, masked: b.masked, total: b.total, filtered, markers: b.read.markers, sections: b.read.sections, folds: b.folds }) });
   });
   if (kept.length === 0) throw new InputError('nothing left after filters (range/time/grep)');
 
@@ -190,6 +202,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
     sources,
     pages,
     places,
+    folds,
     warnings,
     jobBytes,
     masks: masker.counts,
@@ -222,6 +235,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
       ...(b.encodingNote ? { encoding_note: b.encodingNote } : {}),
       lines_total: b.total,
       lines_sent: b.nums.length,
+      ...(b.folds.size ? { lines_folded: foldedLines(b.folds), runs_folded: b.folds.size } : {}),
       ...(b.matches !== undefined ? { matches: b.matches } : {}),
       ...(b.read.pageStarts ? { pages: b.read.pageStarts.length, page_starts: b.read.pageStarts } : {}),
     })),
@@ -229,6 +243,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
       range: files.length === 1 && files[0].range ? files[0].range : null,
       time: timeOpts ? { since: args.time.since ?? null, until: args.time.until ?? null, tz: timeOpts.tz } : null,
       grep: args.grep ? { pattern: args.grep.pattern, context: args.grep.context ?? 3, ignore_case: Boolean(args.grep.ignore_case) } : null,
+      collapse: args.collapse ? { lines: blocks.reduce((s, b) => s + foldedLines(b.folds), 0), runs: blocks.reduce((s, b) => s + b.folds.size, 0) } : null,
     },
   };
 }
@@ -250,12 +265,6 @@ export function chunkInput(input, contextTokens, maxPrompt = null) {
   }));
   for (const c of chunks) c.promptTokens = estimateTokens(input.system) + estimateTokens(c.user);
   return { chunks, budget };
-}
-
-// Backwards-compatible single call: steps 1–5 for a fixed context.
-export async function prepareJob(args, { config, platform, contextTokens, now }) {
-  const input = await prepareInput(args, { config, platform, now });
-  return { ...input, ...chunkInput(input, contextTokens) };
 }
 
 /**
@@ -288,6 +297,63 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
   if (usable.length === 0) throw noUsableModel(choice.label, screened, extra, hint);
   const [primary, ...fallbacks] = usable;
   return { primary, fallbacks, chunks: primary.chunks, budget: primary.budget };
+}
+
+// ---- cost estimate ----
+
+/**
+ * The cost range of a planned job on its primary model, before any call. Input tokens:
+ * UTF-8 bytes / 3 of the system prompt, the task and each chunk (estimateTokens).
+ * low: the input at the cheapest ZDR prompt price (within the price cap), no output.
+ * high: what the daily budget reserves for every chunk: the input at the highest prompt
+ * price and max_completion_tokens at the highest completion price (both within the
+ * cap), plus the per-request price. Re-split chunks and fallback models are not in it.
+ * `plan`: planJob's answer, or chunkInput's when no model is known (`cap` then bounds
+ * `high`; without a cap the cost is unknown).
+ */
+export function estimateJob(input, plan, { cap = null, maxTokens } = {}) {
+  const tokens = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
+  const base = { kept_bytes: input.jobBytes, input_tokens: tokens, chunks: plan.chunks.length, model: null, low: null, high: null, max_completion_tokens: maxTokens ?? null };
+  const p = plan.primary;
+  if (!p) {
+    if (!cap || !maxTokens) return base;
+    const high = plan.chunks.reduce((s, c) => s + (c.promptTokens * cap.in + maxTokens * cap.out) / 1e6, 0);
+    return { ...base, high, within_cap: true };
+  }
+  const usable = cap ? p.facts.prices.filter((x) => fitsCap({ prices: [x] }, cap)) : p.facts.prices;
+  const lowIn = Math.min(...usable.map((x) => x.in));
+  const low = (tokens * lowIn) / 1e6;
+  const high = plan.chunks.reduce((s, c) => s + worstCaseCost(p.pricing, c.promptTokens, p.maxTokens), 0);
+  return { ...base, model: p.id, low, high, max_completion_tokens: p.maxTokens, ...(cap ? { within_cap: true } : {}) };
+}
+
+export const ESTIMATE_METHOD = 'input tokens = UTF-8 bytes / 3 of system prompt, task and chunk; low = input at the cheapest ZDR prompt price, no output; high = input at the highest prompt price plus max_completion_tokens at the highest completion price per chunk, plus the per-request price; prices within the price cap';
+
+export function usd(v) {
+  if (v === null || v === undefined) return '?';
+  if (v > 0 && v < 0.0001) return '<$0.0001';
+  return `$${v < 1 ? v.toFixed(4) : v.toFixed(2)}`;
+}
+
+/** "est. cost $0.0012–$0.0400 (vendor/m, 3 chunks, ~12000 input tokens)" or why it is unknown. */
+export function estimateText(e) {
+  const what = `${e.chunks} chunk${e.chunks === 1 ? '' : 's'}, ~${e.input_tokens} input tokens, ${e.kept_bytes} kept bytes`;
+  if (e.high === null) return `est. cost: unknown (no prices for the model); ${what}`;
+  const range = e.low === null ? `up to ${usd(e.high)}` : `${usd(e.low)}–${usd(e.high)}`;
+  return `est. cost ${range}${e.model ? ` on ${e.model}` : ' (no model picked yet; within the price cap)'}; ${what}`;
+}
+
+/**
+ * A job whose upper estimate is over confirm_over_usd, without confirm: true, is refused
+ * before any model call with the estimate and the retry.
+ */
+function confirmOrRefuse(args, estimate, config) {
+  const limit = config.confirm_over_usd;
+  if (args.confirm || limit === null || limit === undefined || estimate.high === null || estimate.high <= limit) return;
+  throw new InputError(
+    `confirm needed: ${estimateText(estimate)}; the upper estimate is over confirm_over_usd ${usd(limit)}. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true`,
+    { reason: 'confirm needed' },
+  );
 }
 
 // ---- model calls ----
@@ -472,10 +538,11 @@ function commonLines(input) {
   if (f.range) lines.push(`range: L${f.range.start}-L${f.range.end}`);
   if (f.time) lines.push(`time: ${f.time.since ?? '…'} → ${f.time.until ?? '…'} (${f.time.tz})`);
   if (f.grep) lines.push(`grep: /${f.grep.pattern}/${f.grep.ignore_case ? 'i' : ''} ±${f.grep.context}`);
+  if (f.collapse) lines.push(`collapse: ${f.collapse.lines} lines folded into ${f.collapse.runs}`);
   return lines;
 }
 
-function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, modelLine, capLine) {
+function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, modelLine, capLine, estimate, confirmOver) {
   const lines = [];
   lines.push('eyes_run DRY RUN: nothing was sent to a model');
   lines.push(`result: ${id} (exact request bodies; read with eyes_result)`);
@@ -486,6 +553,8 @@ function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, 
   const est = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
   lines.push(`chunks: ${plan.chunks.length}, input budget ~${plan.budget} tokens each (${contextNote}), est. prompt ~${est} tokens`);
   lines.push(`max_completion_tokens: ${maxTokens} per chunk`);
+  const over = confirmOver !== null && confirmOver !== undefined && estimate.high !== null && estimate.high > confirmOver;
+  lines.push(`${estimateText(estimate)}${over ? `; over confirm_over_usd ${usd(confirmOver)}: the real run needs "confirm": true` : ''}`);
   lines.push(...commonLines(input));
   return clip(lines.join('\n'));
 }
@@ -599,7 +668,7 @@ export async function eyesRun(args, ctx, deps = {}) {
   const named = auto ? null : resolveModelChoice(args.model, args.mode, config);
   const requested = args.max_tokens ?? DEFAULT_MAX_TOKENS[args.mode];
   const or = new OpenRouter({ key, fetch: deps.fetch ?? globalThis.fetch, now: nowFn });
-  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx) });
+  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx), remote: Boolean(ctx.remote) });
 
   // Live facts: the public ZDR list and, for a real run, the models the account allows
   // (guardrails, privacy settings). In dry_run the ZDR list is the only network call.
@@ -683,6 +752,7 @@ export async function eyesRun(args, ctx, deps = {}) {
 async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or, deps, nowFn, platform, requested, tool, limits = null }) {
   const { config, resultsDir } = ctx;
   const plan = planJob(input, choice, { zdr, config, requested, account: account.ids });
+  if (tool === 'eyes_run') confirmOrRefuse(args, estimateJob(input, plan, { cap: config.max_price_usd_per_mtok }), config);
   plan.accountNote = account.error ? `account availability: unknown (${account.error})` : null;
   const chunks = plan.chunks.map((c, i) => ({ ...c, index: i + 1 }));
   const modelLine = choice.modelLine ?? `model: ${choice.label} -> ${plan.primary.id}`;
@@ -887,8 +957,8 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
   const singleName = input.multi ? null : input.kept[0].name;
   const checks =
     args.mode === 'schema'
-      ? checkSchemaJob({ schema: input.schema, outs, views: chunks.map((c) => chunkView(c, input.sources, singleName, input.pages, input.places)) })
-      : checkJob({ mode: args.mode, chunks, outs, sources: input.sources, pages: input.pages, places: input.places, singleName, spanText });
+      ? checkSchemaJob({ schema: input.schema, outs, views: chunks.map((c) => chunkView(c, input.sources, singleName, input.pages, input.places, input.folds)) })
+      : checkJob({ mode: args.mode, chunks, outs, sources: input.sources, pages: input.pages, places: input.places, folds: input.folds, singleName, spanText });
   const text = checks.text;
   const hints = outs.map((o, i) => (o && o.text.trim() === '' && o.finish_reason === 'length' ? emptyOutputHint(i + 1) : null));
 
@@ -1038,11 +1108,12 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
   const bodies = plan.chunks.map((c) =>
     buildRequestBody({ modelId, params: choice.params, system: input.system, user: c.user, maxTokens, maxPrice: maxPriceOf(config.max_price_usd_per_mtok) }),
   );
+  const estimate = estimateJob(input, plan, { cap: config.max_price_usd_per_mtok, maxTokens });
   let header;
   const id = await writeResult(resultsDir, args.mode, {
     md: JSON.stringify(bodies, null, 2) + '\n',
     check: (rid) => {
-      header = dryRunHeader(rid, input, plan, choice, modelId, contextNote, maxTokens, modelLine, noCapLine(config));
+      header = dryRunHeader(rid, input, plan, choice, modelId, contextNote, maxTokens, modelLine, noCapLine(config), estimate, config.confirm_over_usd);
       return {
         id: rid,
         status: 'done',
@@ -1062,12 +1133,13 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
         masks: input.masks,
         task_masks: input.taskMasks,
         chunks: plan.chunks.map((c, i) => ({ index: i + 1, est_prompt_tokens: c.promptTokens, span: c.span, lines: c.lines })),
+        estimate: { ...estimate, confirm_over_usd: config.confirm_over_usd ?? null, method: ESTIMATE_METHOD },
         header,
       };
     },
   });
   await writeSources(resultsDir, id, input.sourceCopies);
-  return { id, header, bodies, job: { ...input, chunks: plan.chunks, budget: plan.budget } };
+  return { id, header, bodies, estimate, job: { ...input, chunks: plan.chunks, budget: plan.budget } };
 }
 
 // ---- mode grep: no model ----
@@ -1113,7 +1185,7 @@ async function grepRun(args, ctx, deps) {
   const { platform, nowFn } = deps;
   if (args.export_to !== undefined) await planExport({ config, exportTo: args.export_to, id: PROBE_ID, platform });
   const t0 = nowFn();
-  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx) });
+  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx), remote: Boolean(ctx.remote) });
   const text = grepText(input);
   const counts = {
     files: input.files.length,

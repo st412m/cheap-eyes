@@ -99,15 +99,3 @@ export class GrepStream {
     if (w) w.terminate();
   }
 }
-
-// Keep candidate lines within `context` original line numbers of a match.
-export function withContext(nums, hitIdx, context) {
-  const keep = new Set();
-  let lo = 0;
-  for (const i of hitIdx) {
-    const n = nums[i];
-    while (lo < nums.length && nums[lo] < n - context) lo++;
-    for (let j = lo; j < nums.length && nums[j] <= n + context; j++) keep.add(nums[j]);
-  }
-  return nums.filter((n) => keep.has(n));
-}

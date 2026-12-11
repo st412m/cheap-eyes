@@ -213,7 +213,7 @@ test('max_job_bytes refuses the job after filtering', async () => {
   // The kept lines alone pass the limit: reading stops there.
   await refused(
     eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true }, s.ctx),
-    /^kept text after filters over max_job_bytes: more than 70 bytes by line 2 of .*a\.md \(stopped reading\); narrow it with grep, time or a #L range, or raise max_job_bytes$/,
+    /^kept text after filters over max_job_bytes: more than 70 bytes by line 2 of .*a\.md \(stopped reading\); narrow it with grep, time, a #L range or collapse: true \(repeated lines\), or raise max_job_bytes$/,
   );
   const r = await eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true, grep: { pattern: '^z', context: 0 } }, s.ctx);
   assert.equal(r.job.files[0].lines_sent, 1);
@@ -222,7 +222,7 @@ test('max_job_bytes refuses the job after filtering', async () => {
   const f2 = write(path.join(s2.roots[0], 'a.md'), 'z'.repeat(40) + '\n' + 'q'.repeat(40) + '\n');
   await refused(
     eyesRun({ task: 't', mode: 'extract', files: [f2], dry_run: true, grep: { pattern: '^z', context: 0 } }, s2.ctx),
-    /^kept text after filters over max_job_bytes: \d+ bytes > max_job_bytes 50; narrow it with grep, time or a #L range, or raise max_job_bytes$/,
+    /^kept text after filters over max_job_bytes: \d+ bytes > max_job_bytes 50; narrow it with grep, time, a #L range or collapse: true \(repeated lines\), or raise max_job_bytes$/,
   );
 });
 

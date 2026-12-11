@@ -2,6 +2,7 @@
 // carries: the checks validate against that, not against the whole file.
 import { InputError } from '../errors.js';
 import { pathApi } from '../paths.js';
+import { repeatText } from './scan.js';
 
 export const OVERLAP_LINES = 5;
 
@@ -65,8 +66,9 @@ export function chainSweep(markers, sections) {
 // `sections`: doclines sections; `total` null: lines follow that were not read. After
 // skipped lines the line's whole chain is shown; without a chain (no sections, or they
 // do not pair with the markers) only the last marker. Marker items carry `ref` (marker
-// index); line items carry `chain` or null.
-export function fileItems({ nums, masked, total, filtered, markers = [], sections = [] }) {
+// index); line items carry `chain` or null. `folds`: Map(first line n → { from, to })
+// of collapsed repeats; a "repeat" item follows that line.
+export function fileItems({ nums, masked, total, filtered, markers = [], sections = [], folds = null }) {
   const chainOf = chainSweep(markers, sections);
   const items = [];
   let prev = 0;
@@ -80,6 +82,11 @@ export function fileItems({ nums, masked, total, filtered, markers = [], section
     for (const m of shown) items.push({ kind: 'marker', text: m.text, ref: m.ref });
     items.push({ kind: 'line', n, text: `L${n}| ${masked.get(n - 1)}`, chain });
     prev = n;
+    const fold = folds?.get(n);
+    if (fold) {
+      items.push({ kind: 'repeat', text: repeatText(fold.from, fold.to) });
+      prev = fold.to;
+    }
   }
   if (filtered && nums.length && (total === null || prev < total)) items.push({ kind: 'gap', text: gapText(prev + 1, total) });
   return items;

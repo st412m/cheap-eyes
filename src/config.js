@@ -90,6 +90,7 @@ function makeSchema(platform) {
       allow_raw_model_ids: z.boolean().default(false),
       // null switches the local cap off explicitly; absent means the default.
       daily_budget_usd: z.number().positive().nullable().default(1.0),
+      confirm_over_usd: z.number().positive().nullable().default(0.25),
       // Plain text files read as a stream: the file.
       max_scan_bytes: posInt.default(1024 * MB),
       // Plain text whose head is not valid UTF-8 is decoded with this charset; null,
@@ -321,6 +322,7 @@ export const SETTING_KEYS = Object.keys(makeSchema('linux').shape).filter((k) =>
 
 const ROOTS_ENV = 'CHEAP_EYES_READ_ROOTS';
 const BUDGET_ENV = 'CHEAP_EYES_DAILY_BUDGET_USD';
+const CONFIRM_ENV = 'CHEAP_EYES_CONFIRM_OVER_USD';
 const SCAN_ENV = 'CHEAP_EYES_MAX_SCAN_BYTES';
 const CHARSET_ENV = 'CHEAP_EYES_TEXT_CHARSET_FALLBACK';
 
@@ -345,15 +347,25 @@ export function readRootsFromEnv(env = process.env, platform = process.platform)
   return items.map((p) => api.resolve(p));
 }
 
-// CHEAP_EYES_DAILY_BUDGET_USD: a positive number, or "off" for null (no local cap).
-export function budgetFromEnv(env = process.env) {
-  const raw = envValue(env, BUDGET_ENV);
+// A positive number of USD, or "off" for null.
+function usdFromEnv(env, name) {
+  const raw = envValue(env, name);
   if (raw === undefined) return undefined;
   const v = raw.trim();
   if (v.toLowerCase() === 'off') return null;
   const n = /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : NaN;
-  if (!(n > 0)) throw new ConfigError(`env ${BUDGET_ENV}: must be a positive number of USD or "off", got ${JSON.stringify(raw)}`, { kind: 'env', envVar: BUDGET_ENV });
+  if (!(n > 0)) throw new ConfigError(`env ${name}: must be a positive number of USD or "off", got ${JSON.stringify(raw)}`, { kind: 'env', envVar: name });
   return n;
+}
+
+// CHEAP_EYES_DAILY_BUDGET_USD: a positive number, or "off" for null (no local cap).
+export function budgetFromEnv(env = process.env) {
+  return usdFromEnv(env, BUDGET_ENV);
+}
+
+// CHEAP_EYES_CONFIRM_OVER_USD: a positive number, or "off" for null (no confirmation).
+export function confirmFromEnv(env = process.env) {
+  return usdFromEnv(env, CONFIRM_ENV);
 }
 
 // A max_file_bytes set in the settings file meant the plain text file size before
@@ -478,6 +490,12 @@ export function loadConfig(opts = {}) {
   if (envBudget !== undefined) {
     config.daily_budget_usd = envBudget;
     sources.daily_budget_usd = `env ${BUDGET_ENV}`;
+  }
+
+  const envConfirm = confirmFromEnv(env);
+  if (envConfirm !== undefined) {
+    config.confirm_over_usd = envConfirm;
+    sources.confirm_over_usd = `env ${CONFIRM_ENV}`;
   }
 
   const envScan = scanBytesFromEnv(env);

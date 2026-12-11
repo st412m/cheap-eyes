@@ -129,7 +129,7 @@ async function sdkReason(response) {
  */
 export function createHttpHandler(ctx, { token, host = DEFAULT_HOST, log = () => {} }) {
   validateToken(token);
-  const mcp = createMcpHandler(() => createServer(ctx), { maxRequestBodySize: MAX_REQUEST_BODY_BYTES });
+  const mcp = createMcpHandler(() => createServer({ ...ctx, remote: true }), { maxRequestBodySize: MAX_REQUEST_BODY_BYTES });
   const localGuards = isLocalBind(host);
   const validateHost = localGuards ? localhostHostValidation() : null;
   const validateOrigin = localGuards ? localhostOriginValidation() : null;

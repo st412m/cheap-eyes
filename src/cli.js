@@ -325,8 +325,9 @@ async function benchCommand(rest) {
     console.error(`cheap-eyes: ${noKeyText()}`);
     return 1;
   }
-  // The suite's folders are the read roots; nothing is exported.
-  const ctx = { config: { ...config, read_roots: suiteRoots(suite), export_dir: undefined }, stateDir: loaded.stateDir, resultsDir: loaded.resultsDir };
+  // The suite's folders are the read roots; nothing is exported; --max-usd caps the
+  // spend instead of confirm_over_usd.
+  const ctx = { config: { ...config, read_roots: suiteRoots(suite), export_dir: undefined, confirm_over_usd: null }, stateDir: loaded.stateDir, resultsDir: loaded.resultsDir };
   fs.mkdirSync(loaded.resultsDir, { recursive: true });
   const ledger = new CappedLedger(ledgerFor(loaded.stateDir.path), maxUsd);
   const started = new Date().toISOString();

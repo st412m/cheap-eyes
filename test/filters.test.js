@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { grepMatches, withContext } from '../src/input/grep.js';
+import { grepMatches } from '../src/input/grep.js';
+import { withContext } from './readers.js';
 import { fileItems } from '../src/input/render.js';
 import { parseWhen, resolveTimeOptions, stampOf, timeWindow, zonedToEpoch } from '../src/input/timefilter.js';
 

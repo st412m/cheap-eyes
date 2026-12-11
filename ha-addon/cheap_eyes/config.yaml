@@ -34,6 +34,7 @@ options:
   defaults: {}
   max_price_usd_per_mtok: {}
   daily_budget_usd: 1.0
+  confirm_over_usd: 0.25
   read_roots:
     - /share
     - /media
@@ -63,6 +64,8 @@ schema:
     in: float(0.000001,)?
     out: float(0.000001,)?
   daily_budget_usd: float(0.01,)
+  # Empty: off.
+  confirm_over_usd: float(0.0001,)?
   read_roots:
     - str
   export_dir: str?

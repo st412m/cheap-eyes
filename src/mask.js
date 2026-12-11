@@ -99,7 +99,6 @@ const RULES = [
   ],
 ];
 
-export const RULE_NAMES = [...new Set(RULES.map((r) => r[0]))];
 
 // ---- multi-line secrets ----
 

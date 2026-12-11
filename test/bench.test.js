@@ -8,7 +8,7 @@ import { beforeEach, test } from 'node:test';
 import { CappedLedger, caseFiles, DEFAULT_SUITE, loadSuite, parseDate, renderMarkdown, runBench, scoreExtract, scoreSchema, suiteRoots, valueMatches } from '../src/bench.js';
 import { Ledger } from '../src/budget.js';
 import { parseConfig } from '../src/config.js';
-import { readSource } from '../src/input/extract.js';
+import { readSource } from './readers.js';
 import { clearCatalogCache } from '../src/openrouter.js';
 import { eyesRun } from '../src/run.js';
 import { parseSchema } from '../src/schema.js';
