@@ -60,7 +60,7 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 
 | | |
 |---|---|
-| Runtime | Node.js ≥ 22.21 (Claude Desktop runs the extension on its own Node.js), or Docker, or Home Assistant OS / Supervised |
+| Runtime | Node.js ≥ 22.21 (the [local install](#local-install) downloads it when yours is missing or older; Claude Desktop runs the extension on its own Node.js), or Docker, or Home Assistant OS / Supervised |
 | Architecture (Home Assistant app, Docker image) | amd64, aarch64 |
 | Network | outbound HTTPS to `openrouter.ai`, and to the web pages you name in a job |
 | Disk | about 56 MB installed, 33 MB of it `pdfjs-dist` with its CMaps and fonts; the optional `@napi-rs/canvas` adds a native binary of about 37 MB that text extraction does not need (`npm install --omit=optional` skips it; the extension and the images leave it out) |
@@ -70,7 +70,125 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 No settings file, no model ids, no token to make by hand: the server picks and pins its
 models on the first job, and the HTTP mode generates its own token.
 
-**Claude Code.** Run this in a terminal and answer the questions:
+### Remote or local
+
+A cheap-eyes server reads files only on the machine it runs on. A **remote** server (the
+Home Assistant app, the Docker image on another machine, `serve --http` for claude.ai)
+reads the files of its own machine, and web pages; it cannot open a path on your
+computer, and nothing is uploaded to it. For files on **your computer**, install
+cheap-eyes **locally**: your client (Claude Code, Codex, Claude Desktop, Cursor) starts
+it on your computer. Both can be connected at once; give the remote one another name in
+the client, such as `cheap-eyes-remote`.
+
+### Local install
+
+One command sets everything up. It uses your Node.js when it is 22.21 or newer, and
+otherwise downloads the current Node.js LTS from nodejs.org into the cheap-eyes folder,
+checked against the release's SHA-256 sums. It installs cheap-eyes from npm into the
+same folder. Then it adds the server to Claude Code, Codex, Claude Desktop and Cursor,
+each only if it is on this computer. No admin rights, no change to your PATH, no key to
+paste: the first tool call signs you in to OpenRouter from the chat
+([below](#first-run-sign-in-from-the-chat)).
+
+Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1 | iex
+```
+
+macOS and Linux, in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh
+```
+
+It prints the Node.js it used, the install folder and what it did in each client. Then
+restart the client and ask it to use cheap-eyes. Run the same command again to update
+cheap-eyes, and the downloaded Node.js with it.
+
+**Without a terminal**, download the launcher with the download button on its page and
+double-click it. It runs the installer in a window that stays open at the end.
+
+- **Windows:** [`install.cmd`](https://github.com/st412m/cheap-eyes/blob/main/install/install.cmd).
+  For a downloaded file, Windows first shows *Windows protected your PC* (SmartScreen):
+  click **More info**, then **Run anyway**. Or it shows *Open File – Security Warning*:
+  click **Run**.
+- **macOS:** [`install.command`](https://github.com/st412m/cheap-eyes/blob/main/install/install.command).
+  The first time, macOS refuses to open it (*Apple could not verify "install.command"…*,
+  Gatekeeper): click **Done**, then open **System Settings → Privacy & Security**, find
+  *"install.command" was blocked*, click **Open Anyway** and confirm. If macOS says you
+  do not have permission to open it, the download lost its executable bit: run
+  `chmod +x ~/Downloads/install.command` once, or use the one-line command above.
+
+What it changes:
+
+- **The install folder:** `%LOCALAPPDATA%\Programs\cheap-eyes` on Windows,
+  `~/.local/share/cheap-eyes` on macOS and Linux. It holds cheap-eyes, and Node.js when
+  that was downloaded.
+- **The client entries:** Claude Code through `claude mcp add --scope user`, Codex
+  through `codex mcp add` or `~/.codex/config.toml`, Claude Desktop in
+  `claude_desktop_config.json`, and Cursor in `~/.cursor/mcp.json`. The command in each
+  entry uses absolute paths, because apps such as Claude Desktop do not see your
+  shell's PATH. Only the `cheap-eyes` entry is touched, and a file is copied to
+  `<file>.cheap-eyes.bak` before it is changed.
+- **Claude Desktop with the extension:** when the cheap-eyes extension (`.mcpb`) is
+  installed in Claude Desktop, the installer leaves Claude Desktop alone.
+- **Folders for Claude Desktop:** it has no project folder, so name the folders it may
+  read with `<install folder>/cheap-eyes set read_roots <folder>`. The installer prints
+  this command with the real path.
+
+To uninstall, run `install.cmd uninstall` on Windows. On macOS and Linux, run
+`curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh -s -- --uninstall`.
+That removes the entries this install added and the install folder. Add `purge`
+(`--purge`) to also delete the state folder with the stored OpenRouter key. The key
+itself stays in your OpenRouter account until you revoke it there. Every detail:
+[install scripts](https://github.com/st412m/cheap-eyes/blob/main/docs/installation.md#install-scripts).
+
+### Manual install without scripts
+
+1. Install Node.js 22.21 or newer (the LTS from [nodejs.org](https://nodejs.org/)).
+2. Install cheap-eyes into a folder of your choice:
+   `npm install --prefix ~/.local/share/cheap-eyes cheap-eyes`.
+3. Find the two absolute paths the client needs: Node.js (`node -p process.execPath`)
+   and `<folder>/node_modules/cheap-eyes/src/cli.js`.
+4. Add the server to each client, with your paths in place of the examples.
+
+Claude Code:
+
+```sh
+claude mcp add --scope user cheap-eyes -- /usr/local/bin/node /home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js
+```
+
+Codex (`codex mcp add cheap-eyes -- <node> <cli.js>` does the same):
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.cheap-eyes]
+command = "/usr/local/bin/node"
+args = ["/home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js"]
+```
+
+Claude Desktop needs at least one folder to read, given after `cli.js`. Its config file
+is `claude_desktop_config.json` (**Settings → Developer → Edit Config**). Cursor uses
+the same block in `~/.cursor/mcp.json`, without the folder:
+
+```json
+{
+  "mcpServers": {
+    "cheap-eyes": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\node_modules\\cheap-eyes\\src\\cli.js",
+        "C:\\Users\\me\\Documents\\notes"
+      ]
+    }
+  }
+}
+```
+
+### Other ways
+
+**Claude Code with `init`.** Run this in a terminal and answer the questions:
 
 ```sh
 npx -y cheap-eyes init
@@ -300,6 +418,10 @@ it with `confirm: true`, so it can ask you first. `dry_run` shows the estimate. 
 
 ## Troubleshooting
 
+- **The installer stops or skips a client.** The last line says why: nodejs.org not
+  reachable, a checksum mismatch, a client not found, the extension already installed
+  in Claude Desktop. See
+  [the install scripts](https://github.com/st412m/cheap-eyes/blob/main/docs/troubleshooting.md#the-install-script-stops-or-skips-a-client).
 - **OpenRouter answers 403 "Access denied by security policy".** OpenRouter refuses
   some regions; route the calls through a proxy. The refusal names where to set it in
   your setup.

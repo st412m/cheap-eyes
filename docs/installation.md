@@ -5,6 +5,9 @@ Assistant, Docker, other MCP clients, claude.ai; then the HTTP mode and the prox
 this when installing, or when moving from one setup to another.
 
 - [What you need](#what-you-need)
+- [Remote or local](#remote-or-local)
+- [Install scripts](#install-scripts)
+- [Manual install without scripts](#manual-install-without-scripts)
 - [Claude Code](#claude-code)
 - [Sign-in from the chat](#sign-in-from-the-chat)
 - [Claude Desktop](#claude-desktop)
@@ -26,12 +29,187 @@ this when installing, or when moving from one setup to another.
   [spending](models.md#spending)).
 - **A proxy, only where OpenRouter refuses your network.** OpenRouter answers HTTP 403
   to some regions; see [proxy](#proxy).
-- Node.js ≥ 22.21 (22 LTS or 24) for npx; the Claude Desktop extension runs on the
+- Node.js ≥ 22.21 (22 LTS or 24) for npx; the [install scripts](#install-scripts)
+  download it when it is missing or older; the Claude Desktop extension runs on the
   Node.js built into Claude Desktop; or Docker; or Home Assistant OS / Supervised.
 - **For claude.ai only:** the HTTP mode behind your own TLS reverse proxy, reachable
   from the internet.
 
 No settings file is needed: see [configuration](configuration.md).
+
+## Remote or local
+
+A server reads files only on its own machine. A remote one (the Home Assistant app,
+the Docker image on another machine, `serve --http`) cannot open a path on your
+computer, and nothing is uploaded to it: it answers such a path with a pointer to the
+local install (see
+[troubleshooting](troubleshooting.md#a-remote-server-says-the-file-is-probably-on-your-machine)).
+For files on your computer, install cheap-eyes locally, with the
+[install scripts](#install-scripts), [by hand](#manual-install-without-scripts), with
+[`init`](#claude-code) or with the [Claude Desktop extension](#claude-desktop). A client
+can have both servers: give the remote one another name, such as `cheap-eyes-remote`.
+
+## Install scripts
+
+`install/install.ps1` (Windows) and `install/install.sh` (macOS, Linux) install
+cheap-eyes for your user and add it to the MCP clients on this computer:
+
+```powershell
+irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh
+```
+
+`install/install.cmd` (Windows) and `install/install.command` (macOS) do the same on a
+double-click. They run the script next to them, or the published one when they were
+downloaded alone, and keep the window open until you press a key. `install.cmd` starts
+`powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1`: Windows refuses to run
+`.ps1` files by default (the execution policy), and Bypass applies to that one process
+only. `irm | iex` is not affected by the policy.
+
+What the OS shows for a downloaded launcher:
+
+- **Windows** marks a downloaded file as coming from the internet. Double-clicked, it
+  gets *Windows protected your PC* from SmartScreen (**More info → Run anyway**), or
+  *Open File – Security Warning* (**Run**).
+- **macOS** (Gatekeeper) refuses to open a downloaded `.command` that is not signed:
+  *Apple could not verify "install.command"…*. Click **Done**, then go to **System
+  Settings → Privacy & Security**, find *"install.command" was blocked*, click **Open
+  Anyway** and confirm with your password. Browsers do not keep the executable bit of a
+  single downloaded file. If macOS says you lack the permission to open it, run
+  `chmod +x ~/Downloads/install.command` in Terminal first.
+
+### What the scripts do
+
+1. **Install folder:** `%LOCALAPPDATA%\Programs\cheap-eyes` on Windows,
+   `~/.local/share/cheap-eyes` on macOS and Linux. Never the state folder. No admin
+   rights, no change to PATH.
+2. **Node.js:**
+   - It uses `node` on PATH when it is 22.21 or newer. For a version manager's shell
+     shim, it uses the binary the shim runs.
+   - Otherwise it reads `https://nodejs.org/dist/index.json`, takes the newest LTS
+     release built for this system, and downloads it: `win-x64` / `win-arm64` zip,
+     `darwin-arm64` / `darwin-x64` tar.gz, `linux-x64` / `linux-arm64` tar.xz (tar.gz
+     without `xz`).
+   - It checks the download against `SHASUMS256.txt` of the same release and refuses
+     it on a mismatch, before anything is unpacked. Then it puts it in
+     `<install folder>/node`.
+   - Linux with musl libc (Alpine) stops with a message: install Node.js 22.21 or
+     newer from the system packages, or use the [Docker image](#docker).
+   - Windows PowerShell 5.1 gets TLS 1.2 switched on for these downloads.
+3. **cheap-eyes from npm:** that Node's npm installs `cheap-eyes@latest` into the
+   install folder, without optional packages. `CHEAP_EYES_INSTALL_SPEC` names another
+   version or a local `.tgz`.
+4. **The server command:** `<node> <install folder>/node_modules/cheap-eyes/src/cli.js`,
+   both paths absolute. Clients started from the Dock or the Start menu, Claude Desktop
+   above all, do not see the PATH of your shell.
+5. **The clients:** each one only if it is on this computer. The installer touches only
+   the `cheap-eyes` entry, and copies a file it changes to `<file>.cheap-eyes.bak`
+   first:
+   - **Claude Code**, when `claude` is on PATH:
+     `claude mcp add --scope user cheap-eyes -- <command>`.
+   - **Codex:** `codex mcp add cheap-eyes -- <command>` when `codex` is on PATH.
+     Otherwise, when `~/.codex/config.toml` exists (or `$CODEX_HOME/config.toml`), it
+     adds or replaces the `[mcp_servers.cheap-eyes]` table in that file, line by line,
+     and leaves the rest of the file as it is. An entry written some other way (dotted
+     keys, an inline table) is reported and not edited.
+   - **Claude Desktop:** `claude_desktop_config.json` in the data folder it runs with:
+     `~/Library/Application Support/Claude` on macOS. On Windows it is the first of
+     these folders that holds Claude Desktop's `Local State` file:
+     `%LOCALAPPDATA%\Claude-Data\<app package>` (`claude_pzs8sxrjxfjjc`,
+     `anthropicpbc.claude_fnn82j28hfe8t`), `%LOCALAPPDATA%\Claude-Data`,
+     `%APPDATA%\Claude`, and the copy inside the app package. When the cheap-eyes
+     extension (`.mcpb`) is installed, the installer adds no entry: the extension runs
+     its own copy. The extension counts as installed when any of those folders has
+     `Claude Extensions/<id>` or an `extensions-installations.json` entry whose id ends
+     in `st412m.cheap-eyes`.
+   - **Cursor**, when `~/.cursor` exists: `~/.cursor/mcp.json`.
+
+   An earlier `cheap-eyes` entry (such as `npx -y cheap-eyes` from `init`) is replaced.
+   Its environment (the key, a proxy) and the folders after the package name are
+   carried over. A `cheap-eyes` entry that points to a remote server is left alone.
+   No key is asked or written: the first tool call [signs you in](#sign-in-from-the-chat).
+6. **The summary:** it lists the Node.js used (path, version, downloaded or found), the
+   install folder, the server command, and each client with registered, already
+   registered, skipped (with the reason) or failed. The next step is to restart the
+   client and ask it to use cheap-eyes; the first call shows a sign-in link.
+   `<install folder>/cheap-eyes` (`cheap-eyes.cmd` on Windows) runs the other commands,
+   such as `login`, `set` and `check-config`. Claude Desktop has no project folder: give
+   it folders with `<install folder>/cheap-eyes set read_roots <folder>...`.
+
+**Update:** run the installer again. It takes the newest cheap-eyes from npm and the
+current Node.js LTS when it uses a downloaded Node. On Windows, a downloaded Node that a
+running client still uses keeps its version: close the clients and run it again. A
+second run with nothing new changes no file.
+
+**Uninstall:**
+
+| | |
+|---|---|
+| Windows | `install.cmd uninstall`, or `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1))) -Uninstall` |
+| macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh \| sh -s -- --uninstall` |
+
+Uninstall removes only the client entries whose command points into the install
+folder, then the install folder. An entry someone else made stays, and so do the
+`.cheap-eyes.bak` copies. Without purge the state folder stays: results, the usage log,
+the picked models and the stored key. `purge` (`-Purge`, `--purge`) deletes it as well.
+A state folder of another name (`state_dir`) loses only the server's own files. The
+home folder, a drive root or a folder that holds them is never deleted. The OpenRouter
+key that the sign-in created is still valid in your OpenRouter account after a purge:
+revoke it at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) (label
+`cheap-eyes`). The settings file is not touched.
+
+## Manual install without scripts
+
+1. Install Node.js 22.21 or newer, the LTS from [nodejs.org](https://nodejs.org/).
+2. Run `npm install --prefix <folder> cheap-eyes`, for example
+   `~/.local/share/cheap-eyes`, or `%LOCALAPPDATA%\Programs\cheap-eyes` on Windows.
+3. Note the two absolute paths: Node.js (`node -p process.execPath`) and
+   `<folder>/node_modules/cheap-eyes/src/cli.js`.
+4. Add the server to the client, with your paths in place of the examples.
+
+Claude Code (user scope; `npx -y cheap-eyes` also works there when npx is on PATH):
+
+```sh
+claude mcp add --scope user cheap-eyes -- /usr/local/bin/node /home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js
+```
+
+Codex, by command or in `~/.codex/config.toml`:
+
+```sh
+codex mcp add cheap-eyes -- /usr/local/bin/node /home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js
+```
+
+```toml
+[mcp_servers.cheap-eyes]
+command = "/usr/local/bin/node"
+args = ["/home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js"]
+```
+
+Claude Desktop, in `claude_desktop_config.json` (**Settings → Developer → Edit
+Config**). The folders after `cli.js` are the ones it may read, and it needs at least
+one:
+
+```json
+{
+  "mcpServers": {
+    "cheap-eyes": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\node_modules\\cheap-eyes\\src\\cli.js",
+        "C:\\Users\\me\\Documents\\notes"
+      ]
+    }
+  }
+}
+```
+
+Cursor, in `~/.cursor/mcp.json`: the same block. Without folders the server reads its
+working folder (see [default read root](configuration.md#default-read-root)).
+
+Restart the client afterwards.
 
 ## Claude Code
 

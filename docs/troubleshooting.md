@@ -1,13 +1,13 @@
 # Troubleshooting
 
-Symptoms seen in real use and what they mean: refusals from OpenRouter, a missing key,
-a server in its setup state, missing read roots, the model pick, blocked models, a
-connector that gets 404, a stale tool list, budget refusals, files too large, documents
-that yield no text, and refused URLs. Start here when a call fails or a client
-misbehaves. Every refusal that names a setting ends with what to do in your setup: the
-extension settings in Claude Desktop, the app options in Home Assistant, the
-environment of the Docker container, an environment variable, the client's arguments,
-or `cheap-eyes set`. Size refusals name the limit to raise instead (see
+Symptoms seen in real use and what they mean: the install scripts, refusals from
+OpenRouter, a missing key, a server in its setup state, missing read roots, the model
+pick, blocked models, a connector that gets 404, a stale tool list, budget refusals,
+files too large, documents that yield no text, and refused URLs. Start here when a
+call fails or a client misbehaves. Every refusal that names a setting ends with what
+to do in your setup: the extension settings in Claude Desktop, the app options in Home
+Assistant, the environment of the Docker container, an environment variable, the
+client's arguments, or `cheap-eyes set`. Size refusals name the limit to raise instead (see
 [a file or a job is refused as too large](#a-file-or-a-job-is-refused-as-too-large)).
 
 ## OpenRouter answers 403 "Access denied by security policy"
@@ -79,6 +79,57 @@ extension's folders, a mount under `/input` in Docker. When the project folder w
 taken as a default, the text says why (it is the home folder, contains it, or is a
 drive root): open the client in a project folder, or name folders. URLs work without
 any read root. See [default read root](configuration.md#default-read-root).
+
+## The install script stops, or skips a client
+
+The [install scripts](installation.md#install-scripts) print `cheap-eyes install:
+<reason>` when they stop, and one line per client.
+
+- **Node.js download or checksum.** *cannot download https://nodejs.org/dist/…* means
+  nodejs.org is not reachable from here: a proxy or firewall in the way, or no network.
+  Install Node.js 22.21 or newer yourself and run the script again; it then downloads
+  nothing. *checksum mismatch for node-v…* means the file did not match the release's
+  `SHASUMS256.txt`, and nothing was installed. That is a broken download, or a proxy
+  that changes downloads. Run it again; if it repeats, download Node.js from another
+  network.
+- **Alpine and other musl Linux.** The script downloads only the glibc builds of
+  Node.js. Install Node.js 22.21 or newer from the system packages, or use the
+  [Docker image](installation.md#docker).
+- **"running scripts is disabled on this system"** (Windows) comes from starting
+  `install.ps1` directly: the execution policy blocks `.ps1` files. Use `install.cmd`,
+  `powershell -ExecutionPolicy Bypass -File install.ps1`, or the `irm … | iex` line.
+  None of them changes the policy for anything else.
+- **Windows protected your PC / Apple could not verify "install.command".** SmartScreen
+  and Gatekeeper ask about a downloaded file once. On Windows click **More info → Run
+  anyway**; on macOS see [install scripts](installation.md#install-scripts) for
+  **Open Anyway**. On macOS, *you do not have permission to open the application*
+  means the download lost its executable bit: run `chmod +x ~/Downloads/install.command`.
+- **npm install failed.** npm prints why above the line. Behind a proxy, npm needs it
+  too (`HTTPS_PROXY`, or `npm config set https-proxy <url>`).
+- **`<client>: skipped: not found`.** That client is not on this computer, as far as the
+  script can tell:
+  - Claude Code and Codex count only when their command (`claude`, `codex`) is on PATH
+    of the shell that ran the script; Codex also counts when `~/.codex/config.toml`
+    exists.
+  - Cursor counts when `~/.cursor` exists.
+  - Claude Desktop counts once it has been started at least once.
+
+  Add the server by hand ([manual install](installation.md#manual-install-without-scripts));
+  the summary prints the JSON block when no client was found.
+- **`Claude Desktop: skipped: the cheap-eyes extension is installed`.** The extension
+  runs cheap-eyes already. To use the installed copy instead, remove the extension in
+  **Settings → Extensions**, then run the script again.
+- **`skipped: … remote server; kept`.** The client has a `cheap-eyes` entry for an HTTP
+  server. Give that entry another name, then run the script again to add the local one.
+- **`… is not plain JSON` / `… edit it by hand`.** A config file has comments or an entry
+  in a form the script does not edit. The file stays as it is; add the entry by hand.
+- **Node in use (Windows).** *Node in … is in use … keeps its version*: a running client
+  holds the downloaded `node.exe`. Close the clients (Claude Desktop from the tray) and
+  run the script again to update Node.js. Uninstall says *Could not delete …* for the
+  same reason.
+- **Uninstall: `NOT removed`.** The client's command was not found or failed; the
+  install folder is kept so that uninstall can run again. Remove the entry with the
+  command printed, or by hand.
 
 ## A remote server says the file is probably on your machine
 

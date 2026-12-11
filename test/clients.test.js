@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import {
+  BACKUP_SUFFIX,
+  carryOver,
+  desktopDataDirs,
+  desktopExtension,
+  isOurs,
+  main,
+  parseJsonConfig,
+  purgeState,
+  register,
+  serverEntry,
+  shownPath,
+  tomlEntry,
+  tomlRemoveEntry,
+  tomlSetEntry,
+  unregister,
+  writeLauncher,
+} from '../src/clients.js';
+import { isolatedEnv, tmpDir, writeJson } from './helpers.js';
+
+const CLIENTS_JS = path.join(import.meta.dirname, '..', 'src', 'clients.js');
+
+// A sandbox: a home folder, an install folder with a package in it, fake client CLIs.
+function sandbox({ claude = false, codex = false } = {}) {
+  const home = tmpDir();
+  const dir = path.join(home, 'install');
+  const entry = serverEntry(dir);
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(entry, '');
+  writeJson(path.join(dir, 'node_modules', 'cheap-eyes', 'package.json'), { name: 'cheap-eyes', version: '9.9.9' });
+  const node = path.join(home, 'node', process.platform === 'win32' ? 'node.exe' : 'node');
+  const calls = [];
+  const exits = {};
+  const sys = {
+    platform: process.platform,
+    env: isolatedEnv(home, { XDG_CONFIG_HOME: path.join(home, '.config') }),
+    homedir: home,
+    cwd: home,
+    find: (name) => ((name === 'claude' && claude) || (name === 'codex' && codex) ? { kind: 'exe', file: name, command: name, prefix: [] } : null),
+    run: (found, args) => {
+      calls.push([found.command, ...args]);
+      return { code: exits[args[1]] ?? 0, out: '' };
+    },
+  };
+  return { home, dir, entry, node, sys, calls, exits };
+}
+
+const read = (f) => fs.readFileSync(f, 'utf8');
+const desktopDir = (sys) => desktopDataDirs(sys)[process.platform === 'win32' ? 3 : 0];
+
+test('carryOver: the environment and the folders of an earlier entry', () => {
+  assert.deepEqual(carryOver({ command: 'npx', args: ['-y', 'cheap-eyes', '/notes', '/logs'], env: { A: '1', N: 2 } }), { env: { A: '1' }, extra: ['/notes', '/logs'] });
+  assert.deepEqual(carryOver({ command: 'npx', args: ['-y', 'cheap-eyes@0.3.0'] }), { env: {}, extra: [] });
+  assert.deepEqual(carryOver({ command: '/x/node', args: ['/i/node_modules/cheap-eyes/src/cli.js', '/notes'] }), { env: {}, extra: ['/notes'] });
+  assert.deepEqual(carryOver({ command: 'C:\\npm\\cheap-eyes.cmd', args: ['C:\\notes'] }), { env: {}, extra: ['C:\\notes'] });
+  assert.deepEqual(carryOver({ command: 'other', args: ['x'] }), { env: {}, extra: [] });
+  assert.deepEqual(carryOver(null), { env: {}, extra: [] });
+});
+
+test('TOML: the table is appended and removed again byte for byte; other tables stay', () => {
+  for (const orig of ['model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\nargs = ["a"]\n', 'model = "o3"\r\n[x]\r\ny = 1\r\n', '', 'a = 1']) {
+    const added = tomlSetEntry(orig, 'C:\\n\\node.exe', ['C:\\d "q"\\cli.js']);
+    const t = tomlEntry(added);
+    assert.equal(t.kind, 'table');
+    assert.equal(t.entry.command, 'C:\\n\\node.exe');
+    assert.deepEqual(t.entry.args, ['C:\\d "q"\\cli.js']);
+    assert.ok(added.startsWith(orig.replace(/[^\n]$/, (c) => c)));
+    const back = tomlRemoveEntry(added);
+    assert.equal(back, orig === 'a = 1' ? 'a = 1\n' : orig);
+  }
+});
+
+test('TOML: command and args replaced in place; comments, other keys and the env sub-table kept', () => {
+  const text = '[a]\nx = 1\n\n[mcp_servers.cheap-eyes]\ncommand = "npx" # old\nargs = [\n  "-y",\n  "cheap-eyes", # pkg\n  \'/notes\',\n]\nstartup_timeout_sec = 30\n\n[mcp_servers.cheap-eyes.env]\nCHEAP_EYES_OPENROUTER_KEY = "k"\n\n[b]\ny = 2\n';
+  const t = tomlEntry(text);
+  assert.equal(t.kind, 'table');
+  assert.deepEqual(t.entry, { env: { CHEAP_EYES_OPENROUTER_KEY: 'k' }, command: 'npx', args: ['-y', 'cheap-eyes', '/notes'] });
+  const set = tomlSetEntry(text, '/n/node', ['/d/cli.js', '/notes']);
+  assert.equal(set, '[a]\nx = 1\n\n[mcp_servers.cheap-eyes]\ncommand = "/n/node"\nargs = ["/d/cli.js", "/notes"]\nstartup_timeout_sec = 30\n\n[mcp_servers.cheap-eyes.env]\nCHEAP_EYES_OPENROUTER_KEY = "k"\n\n[b]\ny = 2\n');
+  assert.equal(tomlRemoveEntry(set), '[a]\nx = 1\n\n[b]\ny = 2\n');
+  assert.equal(tomlEntry('[mcp_servers."cheap-eyes"]\ncommand = \'x\'\nenv = { A = "1", "B" = \'2\' }\n').entry.env.B, '2');
+});
+
+test('TOML: forms it does not edit are reported, never rewritten', () => {
+  for (const text of [
+    '[mcp_servers]\ncheap-eyes = { command = "x" }\n',
+    '[mcp_servers]\ncheap-eyes.command = "x"\n',
+    'mcp_servers.cheap-eyes.command = "x"\n',
+    '[mcp_servers.cheap-eyes.env]\nA = "b"\n',
+    '[mcp_servers.cheap-eyes]\ncommand = "a"\n[mcp_servers.cheap-eyes]\ncommand = "b"\n',
+    '[mcp_servers.cheap-eyes]\ncommand = """\nx"""\n',
+  ]) {
+    assert.equal(tomlEntry(text).kind, 'other', text);
+    assert.throws(() => tomlSetEntry(text, '/n', ['/c']));
+    assert.equal(tomlRemoveEntry(text), text);
+  }
+  // A table header inside a multi-line string is not a header.
+  assert.equal(tomlEntry('note = """\n[mcp_servers.cheap-eyes]\n"""\n').kind, 'none');
+});
+
+test('JSON config: indent and line ends found; what cannot be edited says why', () => {
+  assert.deepEqual(parseJsonConfig('{\r\n    "a": 1\r\n}'), { data: { a: 1 }, indent: '    ', eol: '\r\n' });
+  assert.deepEqual(parseJsonConfig(''), { data: {}, indent: '  ', eol: '\n' });
+  assert.match(parseJsonConfig('{ // c\n}').error, /not plain JSON/);
+  assert.match(parseJsonConfig('[]').error, /top level/);
+  assert.match(parseJsonConfig('{"mcpServers": []}').error, /mcpServers/);
+});
+
+test('register: Cursor and the Codex file get absolute entries with backups; unrelated content kept; a second run changes nothing', () => {
+  const s = sandbox();
+  const cursor = writeJson(path.join(s.home, '.cursor', 'mcp.json'), { mcpServers: { other: { command: 'x', args: ['y'] } }, keep: true });
+  const codex = path.join(s.home, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(codex));
+  fs.writeFileSync(codex, 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n');
+  const cursorBefore = read(cursor);
+  const codexBefore = read(codex);
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  const text = r.lines.join('\n');
+  assert.match(text, /cheap-eyes 9\.9\.9 is installed in /);
+  assert.match(text, /Cursor: registered in .*mcp\.json/);
+  assert.match(text, /Codex: registered in .*config\.toml/);
+  assert.match(text, /Claude Code: skipped: not found \(no `claude` command on PATH\)/);
+  assert.match(text, /Claude Desktop: skipped: not found .*\.mcpb/);
+  assert.match(text, /Next: restart the client/);
+  const c = JSON.parse(read(cursor));
+  assert.deepEqual(c.mcpServers['cheap-eyes'], { command: s.node, args: [s.entry] });
+  assert.ok(path.isAbsolute(c.mcpServers['cheap-eyes'].command) && path.isAbsolute(c.mcpServers['cheap-eyes'].args[0]));
+  assert.deepEqual(c.mcpServers.other, { command: 'x', args: ['y'] });
+  assert.equal(c.keep, true);
+  assert.equal(read(cursor + BACKUP_SUFFIX), cursorBefore);
+  assert.equal(read(codex + BACKUP_SUFFIX), codexBefore);
+  assert.deepEqual(tomlEntry(read(codex)).entry.args, [s.entry]);
+  assert.ok(read(codex).startsWith(codexBefore));
+  assert.ok(fs.existsSync(path.join(s.dir, 'install.json')));
+
+  const cursorAfter = read(cursor);
+  const codexAfter = read(codex);
+  fs.rmSync(cursor + BACKUP_SUFFIX);
+  const again = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(again.lines.join('\n'), /Cursor: already registered, nothing changed/);
+  assert.match(again.lines.join('\n'), /Codex: already registered, nothing changed/);
+  assert.equal(read(cursor), cursorAfter);
+  assert.equal(read(codex), codexAfter);
+  assert.ok(!fs.existsSync(cursor + BACKUP_SUFFIX), 'no backup when nothing changes');
+
+  const u = unregister({ dir: s.dir, sys: s.sys });
+  assert.equal(u.code, 0, u.lines.join('\n'));
+  assert.deepEqual(JSON.parse(read(cursor)), JSON.parse(cursorBefore));
+  assert.equal(read(codex), codexBefore);
+  assert.match(u.lines.join('\n'), /State folder kept: /);
+});
+
+test('register: an earlier hand-made entry is replaced, its env and folders kept; a remote one is left alone', () => {
+  const s = sandbox();
+  const cursor = writeJson(path.join(s.home, '.cursor', 'mcp.json'), { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'cheap-eyes', '/notes'], env: { HTTPS_PROXY: 'http://p:1' }, disabled: false } } });
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r.lines.join('\n'), /replaced the earlier cheap-eyes entry \(npx ...\)/);
+  assert.deepEqual(JSON.parse(read(cursor)).mcpServers['cheap-eyes'], { command: s.node, args: [s.entry, '/notes'], env: { HTTPS_PROXY: 'http://p:1' }, disabled: false });
+  assert.doesNotMatch(r.lines.join('\n'), /http:\/\/p:1/);
+
+  writeJson(cursor, { mcpServers: { 'cheap-eyes': { url: 'https://example.com/private_x/mcp' } } });
+  const before = read(cursor);
+  const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r2.lines.join('\n'), /Cursor: skipped: .*remote server; kept/);
+  assert.equal(read(cursor), before);
+  assert.match(r2.lines.join('\n'), /No client was registered\. Add this to the MCP settings/);
+});
+
+test('register: Claude Code and Codex through their CLIs; the env of an earlier entry is passed on, never shown', () => {
+  const s = sandbox({ claude: true, codex: true });
+  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'stdio', command: 'npx', args: ['-y', 'cheap-eyes'], env: { CHEAP_EYES_OPENROUTER_KEY: 'sk-or-v1-secret' } } } });
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.deepEqual(s.calls, [
+    ['claude', 'mcp', 'remove', '--scope', 'user', 'cheap-eyes'],
+    ['claude', 'mcp', 'add', '--scope', 'user', '--env', 'CHEAP_EYES_OPENROUTER_KEY=sk-or-v1-secret', '--transport', 'stdio', 'cheap-eyes', '--', s.node, s.entry],
+    ['codex', 'mcp', 'add', 'cheap-eyes', '--', s.node, s.entry],
+  ]);
+  const text = r.lines.join('\n');
+  assert.match(text, /Claude Code: registered user scope, through `claude mcp add`/);
+  assert.match(text, /its environment kept: CHEAP_EYES_OPENROUTER_KEY/);
+  assert.doesNotMatch(text, /sk-or-v1-secret/);
+
+  // Identical entry: no call. Without a config file the add runs; a failed add is retried after a remove.
+  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'stdio', command: s.node, args: [s.entry], env: {} } } });
+  s.calls.length = 0;
+  fs.mkdirSync(path.join(s.home, '.codex'));
+  fs.writeFileSync(path.join(s.home, '.codex', 'config.toml'), `[mcp_servers.cheap-eyes]\ncommand = ${JSON.stringify(s.node)}\nargs = [${JSON.stringify(s.entry)}]\n`);
+  const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.deepEqual(s.calls, []);
+  assert.match(r2.lines.join('\n'), /Claude Code: already registered/);
+  assert.match(r2.lines.join('\n'), /Codex: already registered/);
+
+  fs.rmSync(path.join(s.home, '.claude.json'));
+  s.exits.add = 1;
+  const r3 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.deepEqual(s.calls.map((c) => c.slice(0, 3)), [['claude', 'mcp', 'add'], ['claude', 'mcp', 'remove'], ['claude', 'mcp', 'add']]);
+  assert.equal(r3.code, 1);
+  assert.match(r3.lines.join('\n'), /Claude Code: FAILED: claude mcp add exited with 1/);
+});
+
+test('register: a remote cheap-eyes in Claude Code is kept; a Windows shim that needs a shell is not run', () => {
+  const s = sandbox({ claude: true });
+  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'http', url: 'https://example.com/private_x/mcp' } } });
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.deepEqual(s.calls, []);
+  assert.match(r.lines.join('\n'), /Claude Code: skipped: its cheap-eyes entry is a remote server; kept/);
+
+  fs.rmSync(path.join(s.home, '.claude.json'));
+  s.sys.find = (name) => (name === 'claude' ? { kind: 'shim-unknown', file: 'C:\\x\\claude.cmd' } : null);
+  const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.deepEqual(s.calls, []);
+  assert.match(r2.lines.join('\n'), /Claude Code: skipped: C:\\x\\claude\.cmd cannot be run without a shell; run this yourself: claude mcp add/);
+});
+
+test('Claude Desktop: registered only in the data folder in use, and never when the cheap-eyes extension is installed', () => {
+  const s = sandbox();
+  const data = desktopDir(s.sys);
+  fs.mkdirSync(data, { recursive: true });
+  // A data folder without "Local State" is not the one in use.
+  assert.match(register({ dir: s.dir, node: s.node, sys: s.sys }).lines.join('\n'), /Claude Desktop: skipped: not found/);
+  fs.writeFileSync(path.join(data, 'Local State'), '{}');
+  const config = writeJson(path.join(data, 'claude_desktop_config.json'), { preferences: { x: 1 } });
+  const before = read(config);
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r.lines.join('\n'), /Claude Desktop: registered in .*claude_desktop_config\.json/);
+  assert.match(r.lines.join('\n'), /Claude Desktop has no project folder/);
+  const c = JSON.parse(read(config));
+  assert.deepEqual(c.preferences, { x: 1 });
+  assert.deepEqual(c.mcpServers['cheap-eyes'], { command: s.node, args: [s.entry] });
+  assert.equal(read(config + BACKUP_SUFFIX), before);
+  unregister({ dir: s.dir, sys: s.sys });
+  assert.deepEqual(JSON.parse(read(config)), { preferences: { x: 1 } });
+
+  // The extension, as a folder or in the installations list: skipped, config untouched.
+  fs.mkdirSync(path.join(data, 'Claude Extensions', 'local.mcpb.st412m.cheap-eyes'), { recursive: true });
+  const untouched = read(config);
+  const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r2.lines.join('\n'), /Claude Desktop: skipped: the cheap-eyes extension is installed there \(local\.mcpb\.st412m\.cheap-eyes\)/);
+  assert.equal(read(config), untouched);
+  fs.rmSync(path.join(data, 'Claude Extensions'), { recursive: true });
+  writeJson(path.join(data, 'extensions-installations.json'), { extensions: { 'st412m.cheap-eyes': { manifest: { name: 'cheap-eyes' } } } });
+  assert.equal(desktopExtension(data), 'st412m.cheap-eyes');
+  writeJson(path.join(data, 'extensions-installations.json'), { extensions: { 'local.mcpb.someone.other': {} } });
+  assert.equal(desktopExtension(data), null);
+});
+
+test('Claude Desktop data folders: the Windows places in the order the app uses them', () => {
+  const dirs = desktopDataDirs({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\L', APPDATA: 'C:\\R' }, homedir: 'C:\\H' });
+  assert.deepEqual(dirs.slice(0, 5), [
+    'C:\\L\\Claude-Data\\claude_pzs8sxrjxfjjc',
+    'C:\\L\\Claude-Data\\anthropicpbc.claude_fnn82j28hfe8t',
+    'C:\\L\\Claude-Data',
+    'C:\\R\\Claude',
+    'C:\\L\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude',
+  ]);
+  assert.deepEqual(desktopDataDirs({ platform: 'darwin', env: {}, homedir: '/Users/me' }), ['/Users/me/Library/Application Support/Claude']);
+  assert.deepEqual(desktopDataDirs({ platform: 'linux', env: {}, homedir: '/home/me' }), ['/home/me/.config/Claude']);
+});
+
+test('unregister: only entries that point into the install folder; a file the installer created is deleted; CLIs from the record', () => {
+  const s = sandbox({ claude: true });
+  fs.mkdirSync(path.join(s.home, '.cursor'));
+  const cursor = path.join(s.home, '.cursor', 'mcp.json');
+  register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.ok(fs.existsSync(cursor));
+  assert.ok(!fs.existsSync(cursor + BACKUP_SUFFIX), 'nothing to back up for a new file');
+  s.calls.length = 0;
+  const u = unregister({ dir: s.dir, sys: s.sys });
+  assert.equal(u.code, 0, u.lines.join('\n'));
+  assert.ok(!fs.existsSync(cursor), 'the file the installer created is gone');
+  // No ~/.claude.json: the record says it was added through the CLI.
+  assert.deepEqual(s.calls, [['claude', 'mcp', 'remove', '--scope', 'user', 'cheap-eyes']]);
+
+  // Someone else's entry stays.
+  writeJson(cursor, { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'cheap-eyes'] } } });
+  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'cheap-eyes'] } } });
+  const before = read(cursor);
+  s.calls.length = 0;
+  const u2 = unregister({ dir: s.dir, sys: s.sys });
+  assert.equal(read(cursor), before);
+  assert.deepEqual(s.calls, []);
+  assert.match(u2.lines.join('\n'), /Cursor: kept: .*not this install's \(npx\)/);
+  assert.match(u2.lines.join('\n'), /Claude Code: kept: its cheap-eyes entry is not this install's \(npx\)/);
+  assert.ok(isOurs({ args: [s.entry] }, s.dir) && !isOurs({ args: [s.dir] }, s.dir) && !isOurs({ args: ['cheap-eyes'] }, s.dir));
+});
+
+test('purge: the state folder with the stored key goes, and the key is said to live on at OpenRouter; risky folders are refused', () => {
+  const s = sandbox();
+  const state = process.platform === 'win32' ? path.join(s.sys.env.LOCALAPPDATA, 'cheap-eyes') : path.join(s.home, '.local', 'state', 'cheap-eyes');
+  fs.mkdirSync(path.join(state, 'results'), { recursive: true });
+  fs.writeFileSync(path.join(state, 'openrouter-key'), 'sk-or-v1-x');
+  const lines = purgeState(s.sys, s.dir).join('\n');
+  assert.ok(!fs.existsSync(state));
+  assert.match(lines, /State folder deleted: .*the stored OpenRouter key/);
+  assert.match(lines, /still exists in your OpenRouter account: revoke it at https:\/\/openrouter\.ai\/settings\/keys/);
+  assert.doesNotMatch(lines, /sk-or-v1-x/);
+
+  // A state_dir of another name: only the server's own entries go.
+  const custom = path.join(s.home, 'mine');
+  fs.mkdirSync(path.join(custom, 'results'), { recursive: true });
+  fs.writeFileSync(path.join(custom, 'usage.jsonl'), '');
+  fs.writeFileSync(path.join(custom, 'notes.txt'), 'keep');
+  const sys = { ...s.sys, env: { ...s.sys.env, CHEAP_EYES_STATE_DIR: custom } };
+  assert.match(purgeState(sys, s.dir).join('\n'), /has other files/);
+  assert.deepEqual(fs.readdirSync(custom), ['notes.txt']);
+
+  const home = { ...s.sys, env: { ...s.sys.env, CHEAP_EYES_STATE_DIR: s.home } };
+  assert.match(purgeState(home, s.dir).join('\n'), /State folder NOT deleted/);
+  assert.ok(fs.existsSync(path.join(s.home, 'mine', 'notes.txt')));
+});
+
+test('launcher and command line', () => {
+  assert.equal(shownPath('C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\cheap-eyes.cmd', 'win32'), 'C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\cheap-eyes.cmd');
+  assert.equal(shownPath('C:\\Users\\A B\\x.cmd', 'win32'), '& "C:\\Users\\A B\\x.cmd"');
+  assert.equal(shownPath('/home/a b/x', 'linux'), "'/home/a b/x'");
+  assert.equal(shownPath('/home/me/.local/share/cheap-eyes/cheap-eyes', 'linux'), '/home/me/.local/share/cheap-eyes/cheap-eyes');
+  const s = sandbox();
+  const file = writeLauncher(s.dir, s.node, s.entry);
+  if (process.platform === 'win32') assert.equal(read(file), `@"${s.node}" "${s.entry}" %*\r\n`);
+  else {
+    assert.equal(read(file), `#!/bin/sh\nexec '${s.node}' '${s.entry}' "$@"\n`);
+    assert.equal(fs.statSync(file).mode & 0o111, 0o111);
+  }
+  const errors = [];
+  const orig = console.error;
+  console.error = (m) => errors.push(m);
+  try {
+    assert.equal(main(['register', '--dir', s.dir], s.sys), 2);
+    assert.equal(main(['frobnicate', '--dir', s.dir], s.sys), 2);
+    assert.equal(main(['unregister', '--dir', s.dir, '--bogus'], s.sys), 2);
+  } finally {
+    console.error = orig;
+  }
+  assert.match(errors.join('\n'), /--node is required/);
+  // Run as a script with no arguments: usage, exit 2.
+  const r = spawnSync(process.execPath, [CLIENTS_JS], { encoding: 'utf8' });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /usage: clients\.js register/);
+});

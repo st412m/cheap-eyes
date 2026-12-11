@@ -105,6 +105,33 @@
   variables work in the Docker image, and its `price cap: not set` line names them
   (`compose.example.yaml` lists them).
 - **`cheap-eyes set`** also refuses a value that contains the key stored by the sign-in.
+- **Install scripts.**
+  - Files: `install/install.ps1` with `install.cmd` (Windows) and `install/install.sh`
+    with `install.command` (macOS, Linux). The one-line forms are
+    `irm …/install/install.ps1 | iex` and `curl -fsSL …/install/install.sh | sh`.
+  - Node.js: the one on PATH when it is 22.21 or newer. Otherwise the current LTS from
+    nodejs.org, checked against the release's `SHASUMS256.txt` and refused on a
+    mismatch, goes into `%LOCALAPPDATA%\Programs\cheap-eyes` or
+    `~/.local/share/cheap-eyes`. No admin rights, no PATH change.
+  - cheap-eyes from npm into the same folder; `CHEAP_EYES_INSTALL_SPEC` overrides what
+    is installed.
+  - The server is added, with absolute paths, to Claude Code (`claude mcp add --scope
+    user`), Codex (`codex mcp add`, or the `[mcp_servers.cheap-eyes]` table of
+    `~/.codex/config.toml`), Claude Desktop (`claude_desktop_config.json`, but not when
+    the cheap-eyes extension is installed) and Cursor (`~/.cursor/mcp.json`). Each
+    client counts only when it is present. Only the `cheap-eyes` entry is touched, and
+    a changed file is backed up as `<file>.cheap-eyes.bak`.
+  - The summary lists the Node.js used, the folder and each client.
+  - A second run updates. `uninstall` removes exactly the entries of this install and
+    the folder; `purge` also deletes the state folder.
+  - The registration lives in the package (`src/clients.js`). The CI job `install` runs
+    the scripts on Linux, macOS and Windows (PowerShell 5.1), with and without a Node.js
+    on PATH. See [install scripts](docs/installation.md#install-scripts).
+- **README: remote or local.** A remote server reads only its own machine's files;
+  files on your computer need the local install (new section
+  [`#local-install`](README.md#local-install), where the remote server's refusal
+  already pointed), and both can be connected at once. The README also gains a manual
+  install for each client, with absolute paths.
 - **grep** runs in one worker per job, fed batches of lines; the 5 s pattern timeout
   applies per batch.
 - A `schema` job's source copy of a plain text file holds the lines sent to the model,
@@ -143,6 +170,9 @@
   `set (stored file …)` or `NOT set (…)`.
 - Signing in from the chat or with `login` writes `openrouter-key` into the state
   folder; `cheap-eyes logout` removes it.
+- The install scripts replace an existing `cheap-eyes` entry in a client (such as
+  `npx -y cheap-eyes` from `init`) with the installed copy. The entry's environment (key,
+  proxy) and folders are carried over; a remote `cheap-eyes` entry is left alone.
 
 ## 0.3.0 — 2026-11-15
 

@@ -49,3 +49,29 @@ jobs:
       - run: npm test
         env:
           CHEAP_EYES_HEAVY_TESTS: ${{ matrix.os == 'ubuntu-latest' && matrix.node == 26 && '1' || '' }}
+
+  # The install scripts (install/) end to end, on the npm pack tarball of this commit:
+  # a sandbox home folder, fake claude and codex commands, Claude Desktop, Cursor and
+  # Codex config files with other content, a second run, MCP initialize and tools/list
+  # through the registered command, uninstall (tools/ci-install.mjs). "download" runs the
+  # scripts without Node on PATH: they fetch the Node LTS from nodejs.org and check it
+  # against SHASUMS256.txt. On Windows the script runs under powershell.exe (5.1).
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-source: [system, download]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # The fake codex command edits its config with src/clients.js, which needs them.
+      - run: npm ci --omit=optional
+      - run: npm pack --ignore-scripts
+      - name: Install scripts
+        shell: bash
+        run: node tools/ci-install.mjs "$(ls cheap-eyes-*.tgz)" ${{ matrix.node-source == 'download' && '--download-node' || '' }}
