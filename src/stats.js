@@ -1,7 +1,7 @@
 // eyes_stats and `cheap-eyes models`: spend from the usage log, key status, model table.
 import path from 'node:path';
 import { noKeyText, rootsAction, runtimeLine } from './actions.js';
-import { openRouterKey } from './config.js';
+import { maxFileBytesNote, openRouterKey } from './config.js';
 import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTime, readPin } from './pick.js';
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
@@ -108,6 +108,8 @@ export async function eyesStats(args, ctx, deps = {}) {
   lines.push(`budget: ${budget === null ? 'off (null)' : `daily_budget_usd $${budget}`}; spent today ${money(ledger.spent)}, reserved ${money(ledger.reserved)}`);
   const noCap = noCapText(config, ctx);
   if (noCap) lines.push(noCap);
+  const fileNote = maxFileBytesNote(ctx);
+  if (fileNote) lines.push(`note: ${fileNote}`);
   lines.push(`runtime: ${runtimeLine(deps.env ?? process.env, deps.versions ?? process.versions)}`);
 
   if (!key) lines.push('key: not set (env CHEAP_EYES_OPENROUTER_KEY)');

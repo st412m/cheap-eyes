@@ -8,11 +8,12 @@ import { openRouterKey } from './config.js';
 import { BudgetError, ledgerFor } from './budget.js';
 import { InputError } from './errors.js';
 import { expandFiles } from './input/files.js';
-import { compileCheck, grepMatches, withContext } from './input/grep.js';
-import { readSource, readUrlSource } from './input/extract.js';
+import { compileCheck, GrepStream } from './input/grep.js';
+import { openSource, readUrlSource } from './input/extract.js';
+import { arraySource, JobBudget, jobTooLarge, scanSource } from './input/scan.js';
 import { writeSources } from './sources.js';
 import { assignNames, chunkBlocks, estimateTokens, fileHeader, fileItems, splitChunk } from './input/render.js';
-import { resolveTimeOptions, timeWindow } from './input/timefilter.js';
+import { resolveTimeOptions } from './input/timefilter.js';
 import { Masker } from './mask.js';
 import { capMaxTokens, loadAccount, maxPriceOf, noUsableModel, promptCost, screenIds, summarizeZdr, worstCaseCost } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
@@ -99,48 +100,55 @@ export async function prepareInput(args, { config, platform = process.platform, 
   // 1. expand and guard
   const { files, skipped } = await expandFiles(args.files, { config, platform, rootsHint });
 
-  // 2. read; range → time, then 3. mask every candidate line, then grep over the
-  // masked text only (grep on raw text would let a caller probe secrets char by char).
+  // 2. read, each source line by line (scan.js): range → time, then 3. mask every
+  // candidate line, then grep over the masked text only (grep on raw text would let a
+  // caller probe secrets char by char). Plain text is streamed; only kept lines stay.
   const masker = new Masker(config.mask.extra_patterns);
+  const grep = args.grep ? new GrepStream({ pattern: args.grep.pattern, ignoreCase: args.grep.ignore_case }) : null;
+  const budget = new JobBudget(config.max_job_bytes);
   const blocks = [];
-  for (const f of files) {
-    let read;
-    try {
-      read = f.url ? await readUrlSource(f.url, { name: f.given, config, deps: urlDeps, now }) : await readSource(f.real, { name: f.given, config });
-    } catch (e) {
-      if (e instanceof InputError && !f.literal) {
-        skipped.push({ path: f.given, reason: e.reason ?? e.message.replace(/: .*$/, '') });
-        continue;
+  try {
+    for (const f of files) {
+      let opened;
+      try {
+        opened = f.url ? { read: await readUrlSource(f.url, { name: f.given, config, deps: urlDeps, now }) } : await openSource(f.real, { name: f.given, config });
+      } catch (e) {
+        if (e instanceof InputError && !f.literal) {
+          skipped.push({ path: f.given, reason: e.reason ?? e.message.replace(/: .*$/, '') });
+          continue;
+        }
+        throw e;
       }
-      throw e;
+      const { reader } = opened;
+      const read = opened.read ?? { format: 'text', encoding: reader.encoding, markers: [], sections: [], pageStarts: null, pagesWithoutText: [], warnings: [] };
+      // A source copy of a document or page holds every line masked; the copy of a
+      // streamed file holds the kept lines. The counts cover only sent lines.
+      const keep = keepsSource(f, read, mode);
+      let s;
+      try {
+        s = await scanSource(reader ?? arraySource(read.lines), {
+          name: f.given,
+          range: f.range,
+          time: timeOpts ? { ...timeOpts, now } : null,
+          masker,
+          grep,
+          context: args.grep?.context ?? 3,
+          keepAll: keep && !reader,
+          budget,
+        });
+        // The source copy's sha256 covers the whole file.
+        if (reader && keep && !reader.complete) await reader.drain();
+      } finally {
+        await reader?.close();
+      }
+      if (reader) Object.assign(read, { bytes: reader.complete ? reader.bytes : reader.size, sha256: reader.sha256 });
+      blocks.push({ file: f, nums: s.nums, masked: s.masked, all: s.all, total: s.total, matches: s.matches, encoding: read.encoding, bytes: read.bytes, read, keep });
     }
-    const total = read.lines.length;
-    let nums = Array.from({ length: total }, (_, i) => i + 1);
-    if (f.range) {
-      if (f.range.start > total) throw new InputError(`range starts after the end of ${f.given} (${total} lines)`);
-      nums = nums.slice(f.range.start - 1, Math.min(f.range.end, total));
-    }
-    if (timeOpts) nums = timeWindow(read.lines, nums, { ...timeOpts, now, name: f.given });
-    // The source copy needs every line masked; the counts still cover only sent lines.
-    const keep = keepsSource(f, read, mode);
-    const entries = masker.maskEach(read.lines, keep ? undefined : nums.map((n) => n - 1));
-    blocks.push({ file: f, lines: read.lines, nums, entries, total, encoding: read.encoding, bytes: read.bytes, read, keep });
+  } finally {
+    grep?.close();
   }
   if (blocks.length === 0) throw new InputError('no readable files: all matches were skipped');
-  if (args.grep) {
-    const texts = blocks.map((b) => b.nums.map((n) => b.entries.get(n - 1).text));
-    const hits = await grepMatches(texts, { pattern: args.grep.pattern, ignoreCase: args.grep.ignore_case });
-    const context = args.grep.context ?? 3;
-    blocks.forEach((b, i) => {
-      b.matches = hits[i].length;
-      b.nums = withContext(b.nums, hits[i], context);
-    });
-  }
   const filtered = Boolean(timeOpts || args.grep || files.some((f) => f.range));
-  for (const b of blocks) {
-    masker.tally(b.nums.map((n) => b.entries.get(n - 1)));
-    b.masked = new Map(b.nums.map((n) => [n - 1, b.entries.get(n - 1).text]));
-  }
   const taskMasker = new Masker(config.mask.extra_patterns);
   const task = taskMasker.maskText(schema ? schemaTask(schema, args.task) : (args.task ?? ''));
 
@@ -170,9 +178,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
     if (multi) jobBytes += Buffer.byteLength(fileHeader(k.name) + '\n');
     for (const it of k.items) jobBytes += Buffer.byteLength(it.text + '\n');
   }
-  if (jobBytes > config.max_job_bytes) {
-    throw new InputError(`job too large after filtering: ${jobBytes} bytes > max_job_bytes ${config.max_job_bytes}`);
-  }
+  if (jobBytes > config.max_job_bytes) throw jobTooLarge(jobBytes, config.max_job_bytes);
 
   return {
     mode,
@@ -200,7 +206,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
         format: b.read.format,
         bytes: b.bytes,
         sha256: b.read.sha256,
-        lines: b.lines.map((_, i) => b.entries.get(i).text),
+        ...(b.all ? { lines: b.all } : { numbered: b.nums.map((n) => [n, b.masked.get(n - 1)]), linesTotal: b.total }),
         markers: b.read.markers,
         pageStarts: b.read.pageStarts,
         sections: b.read.sections,

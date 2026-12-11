@@ -1,5 +1,6 @@
-// Plain text through readSource: UTF-8 or UTF-16 by BOM, binary refusal, line split,
-// max_file_bytes on the file.
+// Plain text through readSource (doclines, the whole file, as in 0.3; the streamed path
+// is checked against it in stream.test.js): UTF-8 or UTF-16 by BOM, binary refusal,
+// line split, max_file_bytes on the file.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,10 +62,10 @@ test('lines: \\r stripped, numbering kept, a trailing newline adds no line', asy
   assert.deepEqual((await read(file('d.txt', '\n'))).lines, ['']);
 });
 
-test('max_file_bytes refuses a larger file, naming the path', async () => {
+test('read whole (UTF-16 text, pages): max_file_bytes refuses a larger file, naming the path', async () => {
   const f = file('big.log', 'x'.repeat(100));
   await assert.rejects(read(f, { ...CONFIG, max_file_bytes: 99 }), (e) => {
-    assert.equal(e.message, `file too large: ${f} (100 bytes > max_file_bytes 99)`);
+    assert.equal(e.message, `file over max_file_bytes: ${f} (100 bytes > max_file_bytes 99); UTF-16 text and pages are read whole; to read it, raise max_file_bytes`);
     return true;
   });
   assert.equal((await read(f, { ...CONFIG, max_file_bytes: 100 })).lines.length, 1);

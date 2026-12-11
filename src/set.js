@@ -14,6 +14,7 @@ const NUMBERS = new Set([
   'results_max_mb',
   'export_retention_days',
   'max_context',
+  'max_scan_bytes',
   'max_file_bytes',
   'max_doc_bytes',
   'extract_timeout_s',

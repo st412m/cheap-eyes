@@ -114,10 +114,11 @@ gets the tool list, and every call answers with the error and what to fix.
 | `max_context` | live | Optional cap on the context used for chunking. |
 | `allow_raw_model_ids` | `false` | Let `eyes_run.model` take a raw OpenRouter id instead of an alias. |
 | `daily_budget_usd` | `1.0` | Local cap per UTC day; `null` switches it off explicitly. |
-| `max_file_bytes` | 2 MB | Plain text files over this are refused (never truncated); for every other format it caps the extracted text. |
-| `max_doc_bytes` | 50 MB | Raw size of a file of any format but plain text before extraction; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
+| `max_scan_bytes` | 1 GiB | Local plain text files without a UTF-16 BOM: the largest file the server reads. Over it the file is refused by its size, before it is read. See [file size limits](#file-size-limits). |
+| `max_file_bytes` | 2 MB | The text extracted from a document, attachments included; for UTF-16 text files and fetched pages, which are read whole, the file. |
+| `max_doc_bytes` | 50 MB | Raw size of a document (every format but plain text) before extraction, images included; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
 | `extract_timeout_s` | `60` | One extraction; it runs in a worker thread and is stopped after this. |
-| `max_job_bytes` | 5 MB | Cap on one job after filtering. |
+| `max_job_bytes` | 5 MB | What goes to the model: the kept lines of every file after `grep`, `time` and `#L` ranges, rendered. |
 | `max_files` | `200` | Cap on files per job. |
 | `concurrency` | `3` | Chunks in flight at once. |
 | `timeout_s` | `180` | Per model call. |
@@ -153,6 +154,34 @@ has no field for it: put the line into the settings file that `eyes_stats` names
 cap, an id counts only when one of its ZDR endpoints fits it and every request carries it
 as `provider.max_price`; see [models](models.md#price-cap).
 
+### File size limits
+
+Four limits, each refused with its own message (never truncated):
+
+- `max_scan_bytes` (1 GiB): a local plain text file (logs, notes, CSV, JSON) without a
+  UTF-16 BOM; it is decoded as UTF-8, as before. The server reads it as a stream, line by line, and applies `grep`, `time` and a `#L` range while
+  reading: only the kept lines are held, and a range stops the reading after its last
+  line. Refusal: `file over max_scan_bytes`.
+- `max_job_bytes` (5 MB): the kept lines of the whole job, as sent to the model. A file
+  far larger than this passes when a filter narrows it. Refusal: `kept text after
+  filters over max_job_bytes`; reading stops as soon as the kept lines alone pass it.
+- `max_doc_bytes` (50 MB): the raw size of a document, images included. Refusal:
+  `document over max_doc_bytes (raw size, images included)`.
+- `max_file_bytes` (2 MB): the text extracted from a document. A document full of
+  images with little text passes. Refusal: `text extracted from the document over
+  max_file_bytes`. UTF-16 text files and pages fetched by URL are still read whole
+  and limited by it (`file over max_file_bytes`).
+
+To raise one: `cheap-eyes set max_scan_bytes 4294967296`, the same key in the settings
+file, `CHEAP_EYES_MAX_SCAN_BYTES` for `max_scan_bytes`, or the option
+`max_scan_bytes` of the Home Assistant app.
+
+**Upgrading from 0.3.** Before 0.4.0 `max_file_bytes` also capped plain text files. A
+value of it in your settings file now limits only text extracted from documents (and
+UTF-16 text and pages); plain text files follow `max_scan_bytes`. `check-config` and
+`eyes_stats` say so in a `note:` line while the value is set. To keep plain text
+files at your old size, set `max_scan_bytes` to the same number.
+
 ## Environment variables
 
 | Variable | |
@@ -160,6 +189,7 @@ as `provider.max_price`; see [models](models.md#price-cap).
 | `CHEAP_EYES_OPENROUTER_KEY` | The OpenRouter key; never logged, echoed or put in error messages. |
 | `CHEAP_EYES_READ_ROOTS` | `read_roots`: absolute paths joined by `;` on Windows, `:` elsewhere. |
 | `CHEAP_EYES_DAILY_BUDGET_USD` | `daily_budget_usd`: a positive number, or `off`. |
+| `CHEAP_EYES_MAX_SCAN_BYTES` | `max_scan_bytes`: a positive whole number of bytes. |
 | `CHEAP_EYES_CONFIG` | Path of the settings file; wins over the other locations. |
 | `CHEAP_EYES_STATE_DIR` | The state directory; wins over `state_dir` and the default. |
 | `CHEAP_EYES_HTTP_TOKEN` | The token for [HTTP mode](installation.md#http-mode); wins over the saved one. |

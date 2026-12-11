@@ -125,18 +125,29 @@ export function resolveTimeOptions(time, defaultTz) {
 }
 
 // `nums`: candidate line numbers (1-based, ascending) of `lines`. Returns kept numbers.
-export function timeWindow(lines, nums, { since, until, tz, now = Date.now(), name = 'file' }) {
-  const kept = [];
-  let current = null;
-  let anyStamp = false;
-  for (const n of nums) {
-    const t = stampOf(lines[n - 1], tz, now);
-    if (t !== null) {
-      anyStamp = true;
-      current = t;
-    }
-    if (current !== null && current >= since && current <= until) kept.push(n);
-  }
-  if (!anyStamp) throw new InputError(`time filter: no recognised timestamp in ${name}`);
+export function timeWindow(lines, nums, opts) {
+  const w = new TimeWindow(opts);
+  const kept = nums.filter((n) => w.keeps(lines[n - 1]));
+  w.finish();
   return kept;
+}
+
+/** timeWindow one candidate line at a time, in order: keeps(line), then finish(). */
+export class TimeWindow {
+  constructor({ since, until, tz, now = Date.now(), name = 'file' }) {
+    Object.assign(this, { since, until, tz, now, name, current: null, anyStamp: false });
+  }
+
+  keeps(line) {
+    const t = stampOf(line, this.tz, this.now);
+    if (t !== null) {
+      this.anyStamp = true;
+      this.current = t;
+    }
+    return this.current !== null && this.current >= this.since && this.current <= this.until;
+  }
+
+  finish() {
+    if (!this.anyStamp) throw new InputError(`time filter: no recognised timestamp in ${this.name}`);
+  }
 }

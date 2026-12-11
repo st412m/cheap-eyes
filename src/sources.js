@@ -1,9 +1,12 @@
 // Source copies kept with a result: <results>/<id>.sources/
 //   <n>.txt    the extracted, normalised, masked text exactly as numbered for the
-//              model: "L12| text" lines with the marker lines ("--- page 3 ---")
+//              model: "L12| text" lines with the marker lines ("--- page 3 ---");
+//              for a streamed plain text file only the lines sent, with their numbers
 //   <n>.json   { markers, page_starts, sections }
 //   index.json [{ n, name, kind: file|url, path | url, final_url, content_type, format,
-//                 bytes, sha256, fetched_at, pages, lines }]
+//                 bytes, sha256, fetched_at, pages, lines, lines_kept? }]; lines is
+//              null when a #L range stopped the reading, lines_kept is set when
+//              only some lines were kept
 // Quote checks, page maps and later verification (eyes_result source) work from
 // these without the original file or page.
 import fs from 'node:fs/promises';
@@ -26,7 +29,11 @@ export function renderSource(lines, markers = []) {
   return out;
 }
 
-/** `copies`: [{ name, kind, path?, meta?, format, bytes, sha256, lines, markers, pageStarts, sections }] */
+/**
+ * `copies`: [{ name, kind, path?, meta?, format, bytes, sha256, lines | numbered,
+ * linesTotal?, markers, pageStarts, sections }]; `numbered`: [[n, text]] for a copy of
+ * the kept lines only.
+ */
 export async function writeSources(resultsDir, id, copies) {
   if (!copies.length) return;
   const dir = sourcesDir(resultsDir, id);
@@ -34,7 +41,8 @@ export async function writeSources(resultsDir, id, copies) {
   const index = [];
   for (const [i, c] of copies.entries()) {
     const n = i + 1;
-    await fs.writeFile(path.join(dir, `${n}.txt`), renderSource(c.lines, c.markers).join('\n') + '\n');
+    const text = c.numbered ? c.numbered.map(([k, t]) => `L${k}| ${t}`) : renderSource(c.lines, c.markers);
+    await fs.writeFile(path.join(dir, `${n}.txt`), text.join('\n') + '\n');
     await fs.writeFile(path.join(dir, `${n}.json`), JSON.stringify({ markers: c.markers, page_starts: c.pageStarts, sections: c.sections ?? [] }) + '\n');
     index.push({
       n,
@@ -45,7 +53,8 @@ export async function writeSources(resultsDir, id, copies) {
       bytes: c.bytes,
       sha256: c.sha256,
       pages: c.pageStarts ? c.pageStarts.length : null,
-      lines: c.lines.length,
+      lines: c.numbered ? c.linesTotal : c.lines.length,
+      ...(c.numbered && c.numbered.length !== c.linesTotal ? { lines_kept: c.numbered.length } : {}),
     });
   }
   await fs.writeFile(path.join(dir, 'index.json'), JSON.stringify(index, null, 2) + '\n');

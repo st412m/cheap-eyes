@@ -138,9 +138,22 @@ test('every doclines code maps to the cheap-eyes wording and config keys', () =>
     [map('encrypted', 'encrypted document: password-protected files are not read (f)'), 'encrypted document — cheap-eyes cannot read password-protected files (f)', 'encrypted document'],
     [map('no_text_layer', 'no usable text layer (scanned PDF?): f', { reason: 'no usable text layer (scanned PDF?)' }), 'no usable text layer (scanned PDF?): f', 'no usable text layer (scanned PDF?)'],
     [map('damaged', 'damaged PDF: f', { reason: 'damaged PDF' }), 'damaged PDF: f', 'damaged PDF'],
-    [map('too_large', 'document too large: f (60 bytes > maxDocBytes 50)'), 'document too large: f (60 bytes > max_doc_bytes 50)', 'document too large'],
-    [map('text_too_large', 'file too large: f (60 bytes > maxTextBytes 50)', { format: 'text' }), 'file too large: f (60 bytes > max_file_bytes 50)', 'file too large'],
-    [map('text_too_large', 'extracted text too large: f (over 2097152 bytes)', { format: 'pdf' }), 'extracted text too large: f (over max_file_bytes 2097152)', 'extracted text too large'],
+    [
+      map('too_large', 'document too large: f (60 bytes > maxDocBytes 50)'),
+      'document over max_doc_bytes (raw size, images included): f (60 bytes > max_doc_bytes 50); to read it, raise max_doc_bytes',
+      'document over max_doc_bytes',
+    ],
+    [map('too_large', 'document too large: f (unpacked entries read exceed 100 bytes)'), 'document too large: f (unpacked entries read exceed 100 bytes)', 'document too large'],
+    [
+      map('text_too_large', 'file too large: f (60 bytes > maxTextBytes 50)', { format: 'text' }),
+      'file over max_file_bytes: f (60 bytes > max_file_bytes 50); UTF-16 text and pages are read whole; to read it, raise max_file_bytes',
+      'file over max_file_bytes',
+    ],
+    [
+      map('text_too_large', 'extracted text too large: f (over 2097152 bytes)', { format: 'pdf' }),
+      'text extracted from the document over max_file_bytes: f (over max_file_bytes 2097152); to read it, raise max_file_bytes',
+      'text extracted from the document over max_file_bytes',
+    ],
     [map('timeout', 'extraction timed out after 60 s: f'), 'extraction timed out after 60 s (extract_timeout_s): f', 'extraction timed out'],
     [map('out_of_memory', 'extraction ran out of memory (1024 MB): f', { reason: 'extraction ran out of memory' }), 'extraction ran out of memory (1024 MB): f', 'extraction ran out of memory'],
     [map('binary', 'binary file refused: f', { reason: 'binary file' }), 'binary file refused: f', undefined],
@@ -172,18 +185,27 @@ test('a damaged file: the internal detail goes to stderr only, never into the me
 // ---- limits ----
 
 test('max_doc_bytes caps the raw document; max_file_bytes caps the extracted text', async () => {
-  await refused(readSource(path.join(FX, 'text.pdf'), { name: 'text.pdf', config: { ...CONFIG, max_doc_bytes: 1000 } }), /^document too large: text\.pdf \(\d+ bytes > max_doc_bytes 1000\)$/);
-  await refused(readSource(path.join(FX, 'utf8.html'), { name: 'utf8.html', config: { ...CONFIG, max_file_bytes: 100 } }), /^extracted text too large: utf8\.html \(over max_file_bytes 100\)$/);
+  await refused(
+    readSource(path.join(FX, 'text.pdf'), { name: 'text.pdf', config: { ...CONFIG, max_doc_bytes: 1000 } }),
+    /^document over max_doc_bytes \(raw size, images included\): text\.pdf \(\d+ bytes > max_doc_bytes 1000\); to read it, raise max_doc_bytes$/,
+  );
+  await refused(
+    readSource(path.join(FX, 'utf8.html'), { name: 'utf8.html', config: { ...CONFIG, max_file_bytes: 100 } }),
+    /^text extracted from the document over max_file_bytes: utf8\.html \(over max_file_bytes 100\); to read it, raise max_file_bytes$/,
+  );
   // Raw HTML over max_file_bytes passes when its text fits.
   const d = tmpDir();
   const big = path.join(d, 'big.html');
   fs.writeFileSync(big, `<html><head><script>${'x'.repeat(5000)}</script></head><body><p>small text</p></body></html>`);
   const r = await readSource(big, { name: 'big.html', config: { ...CONFIG, max_file_bytes: 1000, max_doc_bytes: 10000 } });
   assert.deepEqual(r.lines, ['small text']);
-  // Plain text keeps the 0.1 rule: the file itself against max_file_bytes.
+  // Plain text read whole (readSource: UTF-16 text, pages): the file against max_file_bytes.
   const txt = path.join(d, 'big.log');
   fs.writeFileSync(txt, 'y'.repeat(1001));
-  await refused(readSource(txt, { name: 'big.log', config: { ...CONFIG, max_file_bytes: 1000 } }), /^file too large: big\.log \(1001 bytes > max_file_bytes 1000\)$/);
+  await refused(
+    readSource(txt, { name: 'big.log', config: { ...CONFIG, max_file_bytes: 1000 } }),
+    /^file over max_file_bytes: big\.log \(1001 bytes > max_file_bytes 1000\); UTF-16 text and pages are read whole; to read it, raise max_file_bytes$/,
+  );
 });
 
 test('extract_timeout_s: a document not done in time is refused, the key named', async () => {

@@ -12,7 +12,7 @@ the details of every format.
 
 | Family | Formats | What becomes lines |
 |---|---|---|
-| Plain text | anything that is not a known format: `.txt`, `.md`, `.csv`, `.log`, … | UTF-8, or UTF-16 by BOM; lines as in the file (only `\r` removed), no other normalisation. A charset in a URL's `Content-Type` decodes text without a BOM. |
+| Plain text | anything that is not a known format: `.txt`, `.md`, `.csv`, `.log`, … | UTF-8, or UTF-16 by BOM; lines as in the file (only `\r` removed), no other normalisation. A charset in a URL's `Content-Type` decodes text without a BOM. A local file without a UTF-16 BOM is read as a stream, filters applied while reading (`max_scan_bytes`); UTF-16 files and pages are read whole (`max_file_bytes`). |
 | HTML | `.html`, `.htm`, `.xhtml`, a page served as `text/html` | Charset from the BOM, the HTTP `Content-Type`, `<meta>`, else UTF-8. The `<title>` is the first line; scripts, styles and the head are dropped. |
 | PDF | with a text layer | Lines rebuilt per page; a `--- page N ---` marker before every page. |
 | Word | DOCX, DOCM, DOTX, DOTM; DOC (Word 97–2003) | Paragraphs, lists, tables. DOCX notes follow the body; DOC footnotes and endnotes follow it under `--- footnotes ---` / `--- endnotes ---`. |
@@ -136,8 +136,9 @@ open) is read normally.
 
 | Setting | Default | What it caps |
 |---|---|---|
-| `max_doc_bytes` | 50 MB | The file of every format but plain text; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
-| `max_file_bytes` | 2 MB | Plain text files; for every other format, the extracted text, attachments included. |
+| `max_scan_bytes` | 1 GiB | A local plain text file without a UTF-16 BOM, read as a stream; checked by its size before it is read. |
+| `max_doc_bytes` | 50 MB | The raw file of every format but plain text, images included; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
+| `max_file_bytes` | 2 MB | The text extracted from a document, attachments included; a UTF-16 text file or a fetched plain text page, read whole. A document with large images and little text passes. |
 | `extract_timeout_s` | 60 | One extraction. It runs in a worker thread with a 1 GB heap cap, so a hostile or huge file is stopped without stopping the server. |
 | `max_url_bytes` | 10 MB | One fetched URL, counted while streaming. |
 

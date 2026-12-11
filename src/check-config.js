@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { configErrorAction, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, settingsUi } from './actions.js';
 import { launcherProxyPlan, switchOnInProcess } from './stdio-proxy.js';
-import { DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, hasOpenRouterKey, loadConfig, resolveReadRoots } from './config.js';
+import { DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, hasOpenRouterKey, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
 import { BUILTIN_CAP, capText, pinSummary } from './pick.js';
@@ -162,9 +162,11 @@ export async function checkConfig(opts = {}) {
   out.push(`max context:    ${c.max_context ?? 'live (from OpenRouter)'}${note('max_context')}`);
   out.push(`daily budget:   ${c.daily_budget_usd === null ? 'off (null)' : `$${c.daily_budget_usd}`}${note('daily_budget_usd')}`);
   out.push(
-    `limits:         file ${c.max_file_bytes} B, job ${c.max_job_bytes} B, ${c.max_files} files, concurrency ${c.concurrency}, timeout ${c.timeout_s} s${note('max_file_bytes', 'max_job_bytes', 'max_files', 'concurrency', 'timeout_s')}`,
+    `limits:         plain text file ${c.max_scan_bytes} B (max_scan_bytes), job ${c.max_job_bytes} B, ${c.max_files} files, concurrency ${c.concurrency}, timeout ${c.timeout_s} s${note('max_scan_bytes', 'max_job_bytes', 'max_files', 'concurrency', 'timeout_s')}`,
   );
-  out.push(`documents:      raw ${c.max_doc_bytes} B (max_doc_bytes), extraction timeout ${c.extract_timeout_s} s${note('max_doc_bytes', 'extract_timeout_s')}`);
+  out.push(`documents:      raw ${c.max_doc_bytes} B (max_doc_bytes), extracted text ${c.max_file_bytes} B (max_file_bytes), extraction timeout ${c.extract_timeout_s} s${note('max_doc_bytes', 'max_file_bytes', 'extract_timeout_s')}`);
+  const fileNote = maxFileBytesNote(loaded);
+  if (fileNote) out.push(`note:           ${fileNote}`);
   out.push(
     `url input:      ${c.url_input ? `on, timeout ${c.url_timeout_s} s, max ${c.max_url_bytes} B per URL; contact ${c.url_contact || 'none (url_contact)'}` : 'off (url_input: false)'}${note('url_input', 'url_timeout_s', 'max_url_bytes', 'url_contact')}`,
   );

@@ -36,6 +36,7 @@ built-in test job and pins the ones that pass (see [Models](#models-and-guardrai
 | `time_default_tz` | `UTC` | IANA zone for log timestamps without an offset. |
 | `https_proxy` | empty | Empty: direct connection. Otherwise a proxy URL for the calls to openrouter.ai and for `https://` pages in a job. |
 | `url_input` | on | Allow `http(s)` URLs in `eyes_run` files; the app fetches the page itself. Off: URLs are refused. |
+| `max_scan_bytes` | `1073741824` (1 GiB) | The largest plain text file (logs, notes, CSV) the app reads, in bytes; a larger one is refused before it is read. The file is read as a stream: `grep`, `time` and line ranges pick what goes to the model, which is capped at 5 MB. Empty = 1 GiB. |
 | `url_contact` | not set | Optional, leave empty. Only for sites that refuse automated fetches without a contact (HTTP 403). The value is sent to every site the app fetches; it does not need to be a real address, e.g. `cheap-eyes@example.com`. 1–100 printable ASCII characters without `(`, `)` or `;`. |
 | `log_level` | `info` | `debug` or `trace` also prints the resolved settings at start (no secrets). |
 
@@ -68,8 +69,11 @@ mail (EML, MSG, attachments included). Spreadsheets are refused: questions about
 table are exact lookups, which grep or code answers. Scanned PDFs and
 password-protected files are refused with the reason. Refs name the page, slide,
 chapter or attachment of a line: `L123 (p.12)`, `L40 (slide 3)`,
-`L12 (attachment: offer.pdf, p.2)`. More:
-[formats](https://github.com/st412m/cheap-eyes/blob/main/docs/formats.md).
+`L12 (attachment: offer.pdf, p.2)`. A document may be up to 50 MB raw, images
+included, with up to 2 MB of text; a plain text file up to `max_scan_bytes`. Each size
+refusal names its limit. More:
+[formats](https://github.com/st412m/cheap-eyes/blob/main/docs/formats.md),
+[file size limits](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#file-size-limits).
 
 A `files` entry may be an `http(s)` URL; the app fetches the page itself and the page
 never passes through the agent. Private and local addresses (your LAN, Home Assistant

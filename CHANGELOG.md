@@ -23,8 +23,42 @@
   you name, how Zero Data Retention is requested, the sign-in, what is kept locally and
   for how long. Linked from the README, the Home Assistant app and the extension
   manifest (`privacy_policies`, with OpenRouter's policy).
+- **Large plain text files.** A local plain text file (no UTF-16 BOM) is read as a
+  stream, line by line, and `grep`, `time` and `#L` ranges are applied while it is
+  read: only the kept lines are held, and a range stops the reading after its last
+  line. New setting `max_scan_bytes` (default 1 GiB; `cheap-eyes set`,
+  `CHEAP_EYES_MAX_SCAN_BYTES`, the Home Assistant option `max_scan_bytes`) caps the file,
+  checked by its size before it is read. A log far larger than `max_job_bytes` now
+  passes when a filter narrows it. Lines, line numbers, charset and masking are those of
+  0.3 for the same file. UTF-16 text and documents are read whole, as before.
+- **Size refusals name the limit.** `file over max_scan_bytes`, `kept text after filters
+  over max_job_bytes`, `document over max_doc_bytes (raw size, images included)`,
+  `text extracted from the document over max_file_bytes`; each says which setting to
+  raise, and the first two that `grep`, `time` and `#L` narrow the input. A job stops
+  reading as soon as its kept lines pass `max_job_bytes`. See
+  [troubleshooting](docs/troubleshooting.md#a-file-or-a-job-is-refused-as-too-large).
+- **grep** runs in one worker per job, fed batches of lines; the 5 s pattern timeout
+  applies per batch.
+- A `schema` job's source copy of a plain text file holds the lines sent to the model,
+  with their numbers (`lines_kept` in `index.json`); its sha256 still covers the whole
+  file.
+- Node.js 22.21 or newer (`engines`, the extension manifest): the stdio proxy needs
+  `NODE_USE_ENV_PROXY`.
 - `@modelcontextprotocol/server` 2.5.0 (adds the dependency `@opentelemetry/api`,
   Apache-2.0).
+
+### Migration
+
+- `max_file_bytes` no longer limits plain text files: it limits the text extracted from
+  a document (and UTF-16 text and fetched pages, which are read whole). Plain text
+  files follow the new `max_scan_bytes` (1 GiB). If your settings file sets
+  `max_file_bytes`, `check-config` and `eyes_stats` show a `note:` line saying so; to
+  keep plain text files at your old size, set `max_scan_bytes` to the same value. The
+  Home Assistant app never had a `max_file_bytes` option; it gains `max_scan_bytes`.
+- The size refusals have new wording (above); a script that matched
+  `file too large`, `extracted text too large`, `document too large` or
+  `job too large after filtering` needs the new texts.
+- Node.js older than 22.21 is no longer supported.
 
 ## 0.3.0 — 2026-11-15
 

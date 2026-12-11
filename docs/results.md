@@ -34,8 +34,12 @@ without the original file or page:
 
 `eyes_result {id, source: "<name>"}` pages and greps it (see
 [tools](tools.md#eyes_result)). Plain local text files of `extract`, `draft` and
-`edits` jobs get no copy: the file itself is the source. Source copies are pruned with
-their result and count toward `results_max_mb`.
+`edits` jobs get no copy: the file itself is the source. A plain local text file of a
+`schema` job is read as a stream, so its copy holds the lines sent to the model, with
+their own numbers; `index.json` gives `lines_kept` when not every line was sent, and
+`lines` is `null` when a `#L` range stopped the reading (the sha256 still covers the
+whole file). Source copies are pruned with their result and count toward
+`results_max_mb`.
 
 ## The usage log
 

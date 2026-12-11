@@ -47,6 +47,7 @@ jq '
      then {max_price_usd_per_mtok: {in: .max_price_usd_per_mtok.in, out: .max_price_usd_per_mtok.out}} else {} end)
   + (if (.export_dir | nonempty) then {write_roots: [.export_dir], export_dir: .export_dir} else {} end)
   + (if (.url_contact | nonempty) then {url_contact: .url_contact} else {} end)
+  + (if .max_scan_bytes != null then {max_scan_bytes: .max_scan_bytes} else {} end)
   | if (.models | length) == 0 then del(.defaults) else . end
 ' "${OPTIONS}" > "${CONFIG}"
 

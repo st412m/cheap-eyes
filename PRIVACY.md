@@ -99,8 +99,8 @@ In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
   `export_to`: copies of results inside `write_roots`, listed in `exports.jsonl`.
   `export_retention_days` (default 0 = never) lets the server delete its own unmodified
   exports.
-- **HTTP token:** `token`, the secret of `cheap-eyes serve --http` (mode 0600; on Windows
-  the rights of your user profile protect it).
+- **The HTTP token** of `cheap-eyes serve --http`, in the file `token` (mode 0600; on
+  Windows the rights of your user profile protect it).
 
 The settings file is written only by you, `cheap-eyes set` and `cheap-eyes init` (the
 read folders). `cheap-eyes hook install` writes one entry into Claude Code's

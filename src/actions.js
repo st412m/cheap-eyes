@@ -8,6 +8,7 @@ import { envValue } from './config.js';
 const ENV_OF = {
   read_roots: 'CHEAP_EYES_READ_ROOTS',
   daily_budget_usd: 'CHEAP_EYES_DAILY_BUDGET_USD',
+  max_scan_bytes: 'CHEAP_EYES_MAX_SCAN_BYTES',
 };
 
 // The proxy a stdio launcher passes (src/stdio-proxy.js), and how it was switched on:

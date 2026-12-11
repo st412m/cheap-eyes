@@ -26,7 +26,9 @@ export function assignNames(files, platform = process.platform) {
   return step1.map((n, i) => (clash(step1, i) ? `#${files[i].root.index}/${files[i].rel}` : n));
 }
 
+// `to` null: the rest of a file that was not read (a #L range stops reading).
 export function gapText(from, to) {
+  if (to === null) return `… (lines from ${from} on skipped)`;
   return from === to ? `… (line ${from} skipped)` : `… (lines ${from}–${to} skipped)`;
 }
 
@@ -60,9 +62,10 @@ export function chainSweep(markers, sections) {
 // Render items of one file: numbered lines, gap markers when a filter dropped lines,
 // and unnumbered marker lines (`--- page 3 ---`). `masked`: Map 0-based index → masked
 // text; `markers`: [{ at, text }] sorted, each placed before the 0-based line `at`;
-// `sections`: doclines sections. After skipped lines the line's whole chain is shown;
-// without a chain (no sections, or they do not pair with the markers) only the last
-// marker. Marker items carry `ref` (marker index); line items carry `chain` or null.
+// `sections`: doclines sections; `total` null: lines follow that were not read. After
+// skipped lines the line's whole chain is shown; without a chain (no sections, or they
+// do not pair with the markers) only the last marker. Marker items carry `ref` (marker
+// index); line items carry `chain` or null.
 export function fileItems({ nums, masked, total, filtered, markers = [], sections = [] }) {
   const chainOf = chainSweep(markers, sections);
   const items = [];
@@ -78,7 +81,7 @@ export function fileItems({ nums, masked, total, filtered, markers = [], section
     items.push({ kind: 'line', n, text: `L${n}| ${masked.get(n - 1)}`, chain });
     prev = n;
   }
-  if (filtered && nums.length && prev < total) items.push({ kind: 'gap', text: gapText(prev + 1, total) });
+  if (filtered && nums.length && (total === null || prev < total)) items.push({ kind: 'gap', text: gapText(prev + 1, total) });
   return items;
 }
 

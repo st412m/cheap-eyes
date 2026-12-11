@@ -195,7 +195,7 @@ test('UTF-16 LE input, range, time and grep together keep original numbering', a
 });
 
 test('glob: binaries and oversized files are skipped and reported; a literal binary is refused', async () => {
-  const s = setup({ max_file_bytes: 100 });
+  const s = setup({ max_scan_bytes: 100 });
   write(path.join(s.roots[0], 'ok.md'), 'fine\n');
   const bin = write(path.join(s.roots[0], 'img.png'), Buffer.from([0x89, 0x50, 0, 0, 1]));
   write(path.join(s.roots[0], 'big.md'), 'y'.repeat(200));
@@ -203,16 +203,27 @@ test('glob: binaries and oversized files are skipped and reported; a literal bin
   assert.deepEqual(r.job.files.map((f) => f.name), ['ok.md']);
   assert.match(r.header, /skipped: 2/);
   assert.match(r.header, /img\.png \(binary file refused\)/);
-  assert.match(r.header, /big\.md \(file too large\)/);
+  assert.match(r.header, /big\.md \(file over max_scan_bytes\)/);
   await refused(eyesRun({ task: 't', mode: 'extract', files: [bin], dry_run: true }, s.ctx), /binary file refused: .*img\.png/);
 });
 
 test('max_job_bytes refuses the job after filtering', async () => {
   const s = setup({ max_job_bytes: 70 });
   const f = write(path.join(s.roots[0], 'a.md'), 'z'.repeat(40) + '\n' + 'q'.repeat(40) + '\n');
-  await refused(eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true }, s.ctx), /job too large after filtering: \d+ bytes > max_job_bytes 70/);
+  // The kept lines alone pass the limit: reading stops there.
+  await refused(
+    eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true }, s.ctx),
+    /^kept text after filters over max_job_bytes: more than 70 bytes by line 2 of .*a\.md \(stopped reading\); narrow it with grep, time or a #L range, or raise max_job_bytes$/,
+  );
   const r = await eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true, grep: { pattern: '^z', context: 0 } }, s.ctx);
   assert.equal(r.job.files[0].lines_sent, 1);
+  // The rendered input (line 45 bytes + gap line) over the limit: refused after reading.
+  const s2 = setup({ max_job_bytes: 50 });
+  const f2 = write(path.join(s2.roots[0], 'a.md'), 'z'.repeat(40) + '\n' + 'q'.repeat(40) + '\n');
+  await refused(
+    eyesRun({ task: 't', mode: 'extract', files: [f2], dry_run: true, grep: { pattern: '^z', context: 0 } }, s2.ctx),
+    /^kept text after filters over max_job_bytes: \d+ bytes > max_job_bytes 50; narrow it with grep, time or a #L range, or raise max_job_bytes$/,
+  );
 });
 
 test('chunks follow max_context: a long file becomes several request bodies', async () => {

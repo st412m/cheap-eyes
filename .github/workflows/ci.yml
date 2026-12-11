@@ -45,4 +45,7 @@ jobs:
       - run: npm ci
       # The server processes the tests spawn preload test/fixtures/no-network.mjs
       # (fetch throws); the live smoke test is skipped without CHEAP_EYES_LIVE=1.
+      # The ~200 MB memory test (test/heavy.test.js) runs in this one job only.
       - run: npm test
+        env:
+          CHEAP_EYES_HEAVY_TESTS: ${{ matrix.os == 'ubuntu-latest' && matrix.node == 26 && '1' || '' }}

@@ -23,7 +23,7 @@ this when installing, or when moving from one setup to another.
   [spending](models.md#spending)).
 - **A proxy, only where OpenRouter refuses your network.** OpenRouter answers HTTP 403
   to some regions; see [proxy](#proxy).
-- Node.js ≥ 22.17 (22 LTS or 24) for npx; the Claude Desktop extension runs on the
+- Node.js ≥ 22.21 (22 LTS or 24) for npx; the Claude Desktop extension runs on the
   Node.js built into Claude Desktop; or Docker; or Home Assistant OS / Supervised.
 - **For claude.ai only:** the HTTP mode behind your own TLS reverse proxy, reachable
   from the internet.

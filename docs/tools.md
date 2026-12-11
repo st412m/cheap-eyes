@@ -25,7 +25,7 @@ answer (the steps are in [internals](internals.md#how-it-works)).
 | `schema` | Mode `schema` only: the fields to fill (see [mode schema](#mode-schema)). |
 | `model` | Alias, or `auto` (the picked models); default `defaults[mode]` (`schema` falls back to `defaults.extract`), or `auto` when the settings name no models. Raw ids only with `allow_raw_model_ids`. |
 | `files` | Absolute paths or globs inside `read_roots`, or `http(s)` URLs. `#L100-L400` range on a single file. HTML, PDF, Word, RTF, PowerPoint, OpenDocument text and presentations, EPUB, FB2 and mail are read as text; spreadsheets are refused: see [formats](formats.md). |
-| `grep` | `{pattern, context = 3, ignore_case}` — send only matching windows. Runs in a worker with a timeout. Required for mode `grep`. |
+| `grep` | `{pattern, context = 3, ignore_case}` — send only matching windows. Runs in a worker, 5 s per batch of lines. Required for mode `grep`. A plain text file is filtered while it is read, so a file far over `max_job_bytes` passes when the matches fit ([file size limits](configuration.md#file-size-limits)). |
 | `time` | `{since, until, tz}` (ISO 8601) — keep log lines whose timestamp is in the window. Continuation lines (tracebacks) stay with their stamped line; a file with no recognised timestamp is an error. Recognises ISO 8601, `YYYY-MM-DD HH:MM:SS[.mmm]`, syslog `Mon DD HH:MM:SS` and journalctl short-iso. |
 | `export_to` | Also copy the result here (inside `write_roots`). |
 | `overwrite` | Replace an earlier export of this server at that path. |

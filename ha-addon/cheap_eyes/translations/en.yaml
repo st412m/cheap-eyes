@@ -68,6 +68,9 @@ configuration:
   url_input:
     name: URL input
     description: Allow http(s) URLs in eyes_run files; the app fetches the page itself. Private and local addresses are always refused.
+  max_scan_bytes:
+    name: Largest plain text file (bytes)
+    description: Plain text files (logs, notes, CSV) larger than this are refused before they are read; grep, time and line ranges then pick what goes to the model. 1073741824 = 1 GiB; empty = 1 GiB.
   url_contact:
     name: URL contact
     description: "Optional, leave empty. Only for sites that refuse automated fetches without a contact (HTTP 403). The value is sent to every site the app fetches; it does not need to be a real address, e.g. cheap-eyes@example.com. 1–100 printable ASCII characters without (, ) or ;."

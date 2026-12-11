@@ -43,6 +43,7 @@ options:
   time_default_tz: UTC
   https_proxy: ""
   url_input: true
+  max_scan_bytes: 1073741824
   log_level: info
 schema:
   openrouter_key: password
@@ -69,5 +70,6 @@ schema:
   time_default_tz: str
   https_proxy: str?
   url_input: bool
+  max_scan_bytes: int(1,)?
   url_contact: str?
   log_level: list(trace|debug|info|notice|warning|error|fatal)

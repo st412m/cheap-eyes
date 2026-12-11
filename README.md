@@ -58,7 +58,7 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 
 | | |
 |---|---|
-| Runtime | Node.js ≥ 22.17 (Claude Desktop runs the extension on its own Node.js), or Docker, or Home Assistant OS / Supervised |
+| Runtime | Node.js ≥ 22.21 (Claude Desktop runs the extension on its own Node.js), or Docker, or Home Assistant OS / Supervised |
 | Architecture (Home Assistant app, Docker image) | amd64, aarch64 |
 | Network | outbound HTTPS to `openrouter.ai`, and to the web pages you name in a job |
 | Disk | about 56 MB installed, 33 MB of it `pdfjs-dist` with its CMaps and fonts; the optional `@napi-rs/canvas` adds a native binary of about 37 MB that text extraction does not need (`npm install --omit=optional` skips it; the extension and the images leave it out) |
@@ -265,9 +265,12 @@ stops calls before they would go over. More:
 - **No spreadsheets.** Excel and OpenDocument spreadsheets are refused: questions about
   a table are exact lookups, which grep or code answers and a model reading the table
   as text gets wrong.
-- **Size caps.** A text file (or the text extracted from a document) over 2 MB is
-  refused, never truncated; a document over 50 MB and a URL over 10 MB likewise; a job
-  is capped at 5 MB after filtering and 200 files.
+- **Size caps.** A plain text file is read as a stream up to 1 GiB (`max_scan_bytes`),
+  with `grep`, `time` and `#L` applied while reading; what goes to the model is capped
+  at 5 MB after filtering (`max_job_bytes`) and 200 files. A document over 50 MB raw
+  (`max_doc_bytes`), its extracted text over 2 MB (`max_file_bytes`) and a URL over
+  10 MB are refused likewise, never truncated. See
+  [file size limits](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#file-size-limits).
 - **No reduce pass for `draft`.** With several chunks, each chunk's notes come back
   under their own header.
 - **The hook covers Claude Code's `Read` tool only.** Shell commands are not

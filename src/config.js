@@ -90,9 +90,11 @@ function makeSchema(platform) {
       allow_raw_model_ids: z.boolean().default(false),
       // null switches the local cap off explicitly; absent means the default.
       daily_budget_usd: z.number().positive().nullable().default(1.0),
-      // Plain text files: the file; extracted formats: the extracted text.
+      // Plain text files read as a stream: the file.
+      max_scan_bytes: posInt.default(1024 * MB),
+      // The text extracted from a document (and UTF-16 text and pages, read whole).
       max_file_bytes: posInt.default(2 * MB),
-      // Raw size of a file of any format but plain text before extraction.
+      // Raw size of a document before extraction.
       max_doc_bytes: posInt.default(50 * MB),
       extract_timeout_s: posInt.default(60),
       // http(s) URLs in files[]: fetched by the server.
@@ -286,6 +288,7 @@ export const SETTING_KEYS = Object.keys(makeSchema('linux').shape).filter((k) =>
 
 const ROOTS_ENV = 'CHEAP_EYES_READ_ROOTS';
 const BUDGET_ENV = 'CHEAP_EYES_DAILY_BUDGET_USD';
+const SCAN_ENV = 'CHEAP_EYES_MAX_SCAN_BYTES';
 
 // CHEAP_EYES_READ_ROOTS: absolute paths joined by the platform's path delimiter
 // (";" on Windows, ":" elsewhere); empty items dropped. Undefined when not set.
@@ -316,6 +319,24 @@ export function budgetFromEnv(env = process.env) {
   if (v.toLowerCase() === 'off') return null;
   const n = /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : NaN;
   if (!(n > 0)) throw new ConfigError(`env ${BUDGET_ENV}: must be a positive number of USD or "off", got ${JSON.stringify(raw)}`, { kind: 'env', envVar: BUDGET_ENV });
+  return n;
+}
+
+// A max_file_bytes set in the settings file meant the plain text file size before
+// 0.4.0: one line saying what it limits now. Null when it is not set there.
+export function maxFileBytesNote(loaded) {
+  if (loaded?.sources?.max_file_bytes !== 'file') return null;
+  const c = loaded.config;
+  return `max_file_bytes ${c.max_file_bytes} (settings file) now limits only text extracted from documents (and UTF-16 text and pages, read whole); plain text files are read as a stream and limited by max_scan_bytes (${c.max_scan_bytes})`;
+}
+
+// CHEAP_EYES_MAX_SCAN_BYTES: a positive whole number of bytes.
+export function scanBytesFromEnv(env = process.env) {
+  const raw = envValue(env, SCAN_ENV);
+  if (raw === undefined) return undefined;
+  const v = raw.trim();
+  const n = /^\d+$/.test(v) ? Number(v) : NaN;
+  if (!(n > 0) || !Number.isSafeInteger(n)) throw new ConfigError(`env ${SCAN_ENV}: must be a positive whole number of bytes, got ${JSON.stringify(raw)}`, { kind: 'env', envVar: SCAN_ENV });
   return n;
 }
 
@@ -413,6 +434,12 @@ export function loadConfig(opts = {}) {
   if (envBudget !== undefined) {
     config.daily_budget_usd = envBudget;
     sources.daily_budget_usd = `env ${BUDGET_ENV}`;
+  }
+
+  const envScan = scanBytesFromEnv(env);
+  if (envScan !== undefined) {
+    config.max_scan_bytes = envScan;
+    sources.max_scan_bytes = `env ${SCAN_ENV}`;
   }
 
   const stateDir = resolveStateDir(config, { env, platform, homedir, cwd });

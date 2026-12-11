@@ -1,14 +1,16 @@
-// One source → lines, through doclines. Plain text is decoded on the calling thread
-// and split into lines as in the file (only \r removed); max_file_bytes applies to the
-// file size. Every other format is detected on the calling thread and extracted by
-// doclines in a worker thread with a timeout: max_doc_bytes caps the input,
-// max_file_bytes the extracted text. Refusals become InputError in cheap-eyes wording,
-// with cheap-eyes config keys. doclines warnings go to stderr only (stdout is the
-// stdio MCP channel), never into the job.
+// One source → lines. A local plain text file in UTF-8 (or any single-byte text, read
+// as UTF-8 like doclines does) is read as a stream (stream.js), capped by
+// max_scan_bytes. UTF-16 text, pages and every other format go through doclines:
+// plain text decoded on the calling thread, other formats extracted in a worker thread
+// with a timeout; max_doc_bytes caps the raw document, max_file_bytes the extracted
+// text (for UTF-16 text and pages: the text read whole). Refusals become InputError in
+// cheap-eyes wording, with cheap-eyes config keys. doclines warnings go to stderr only
+// (stdout is the stdio MCP channel), never into the job.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DoclinesError, FORMATS, extract } from 'doclines';
+import { DoclinesError, FORMATS, detect, extract } from 'doclines';
 import { InputError } from '../errors.js';
+import { isUtf16Head, LineReader } from './stream.js';
 import { fetchUrl, maskedUrl } from './url.js';
 
 export const READS = 'cheap-eyes reads text, HTML, PDF, Word, RTF, PowerPoint, OpenDocument text and presentations, EPUB, FB2, EML, MSG';
@@ -55,12 +57,24 @@ export function toInputError(e, { name, config }) {
       // "damaged OLE compound file" and the like are refused as formats, as in 0.2.
       if (e.label && e.message.startsWith('unsupported format: ')) return unsupported(e.label, name);
       return new InputError(e.message, { reason: e.reason ?? undefined });
-    case 'too_large':
-      return new InputError(keys(e.message), { reason: 'document too large' });
-    case 'text_too_large':
-      if (e.format === 'text') return new InputError(keys(e.message), { reason: 'file too large' });
+    case 'too_large': {
+      // The raw file over maxDocBytes; other caps (ZIP entries) keep the doclines wording.
+      const m = /^document too large: (.*\(\d+ bytes > maxDocBytes \d+\))$/s.exec(e.message);
+      if (!m) return new InputError(keys(e.message), { reason: 'document too large' });
+      return new InputError(`document over max_doc_bytes (raw size, images included): ${keys(m[1])}; to read it, raise max_doc_bytes`, { reason: 'document over max_doc_bytes' });
+    }
+    case 'text_too_large': {
+      if (e.format === 'text') {
+        const m = /^file too large: (.*)$/s.exec(e.message);
+        return new InputError(`file over max_file_bytes: ${keys(m ? m[1] : e.message)}; UTF-16 text and pages are read whole; to read it, raise max_file_bytes`, {
+          reason: 'file over max_file_bytes',
+        });
+      }
       // doclines stops at the limit, so the full size is not known.
-      return new InputError(`extracted text too large: ${name} (over max_file_bytes ${config.max_file_bytes})`, { reason: 'extracted text too large' });
+      return new InputError(`text extracted from the document over max_file_bytes: ${name} (over max_file_bytes ${config.max_file_bytes}); to read it, raise max_file_bytes`, {
+        reason: 'text extracted from the document over max_file_bytes',
+      });
+    }
     case 'timeout':
       return new InputError(`extraction timed out after ${config.extract_timeout_s} s (extract_timeout_s): ${name}`, { reason: 'extraction timed out' });
     case 'binary':
@@ -111,6 +125,43 @@ export async function readSource(file, { name = file, config }) {
   const st = await fs.stat(file);
   if (!st.isFile()) throw new InputError(`not a regular file: ${name}`);
   return run(file, {}, { name, config });
+}
+
+export function scanTooLarge(name, size, limit) {
+  return new InputError(`file over max_scan_bytes: ${name} (${size} bytes > max_scan_bytes ${limit}); to read it, raise max_scan_bytes (grep, time and #L then narrow what goes to the model)`, {
+    reason: 'file over max_scan_bytes',
+  });
+}
+
+async function headOf(file, n) {
+  const fh = await fs.open(file, 'r');
+  try {
+    const b = Buffer.alloc(n);
+    const { bytesRead } = await fh.read(b, 0, n, 0);
+    return b.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Open one already guarded file: { reader } (an opened LineReader) for plain text in
+ * UTF-8, refused over max_scan_bytes by its size before it is read; otherwise
+ * { read } as readSource gives it. The format comes from doclines detect().
+ */
+export async function openSource(file, { name = file, config }) {
+  const st = await fs.stat(file);
+  if (!st.isFile()) throw new InputError(`not a regular file: ${name}`);
+  const d = await detect(file, { name, formats: ALLOWED, maxDocBytes: config.max_doc_bytes });
+  if (d.refusal?.code === 'binary') throw new InputError(`binary file refused: ${name}`);
+  if (d.format === 'text' && d.extractable && !isUtf16Head(await headOf(file, 2))) {
+    if (st.size > config.max_scan_bytes) throw scanTooLarge(name, st.size, config.max_scan_bytes);
+    const limit = config.max_scan_bytes;
+    const reader = new LineReader(file, { name, maxBytes: limit, tooLarge: (bytes) => scanTooLarge(name, bytes, limit) });
+    await reader.open();
+    return { reader };
+  }
+  return { read: await run(file, {}, { name, config }) };
 }
 
 /**

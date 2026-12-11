@@ -2,12 +2,13 @@
 
 Symptoms seen in real use and what they mean: refusals from OpenRouter, a missing key,
 a server in its setup state, missing read roots, the model pick, blocked models, a
-connector that gets 404, a stale tool list, budget refusals, documents that yield no
-text, and refused URLs. Start here when a call fails or a client misbehaves. Every
-refusal that names a setting ends with what to do in your setup: the extension
-settings in Claude Desktop, the app options in Home Assistant, the environment of the
-Docker container, an environment variable, the client's arguments, or
-`cheap-eyes set`.
+connector that gets 404, a stale tool list, budget refusals, files too large, documents
+that yield no text, and refused URLs. Start here when a call fails or a client
+misbehaves. Every refusal that names a setting ends with what to do in your setup: the
+extension settings in Claude Desktop, the app options in Home Assistant, the
+environment of the Docker container, an environment variable, the client's arguments,
+or `cheap-eyes set`. Size refusals name the limit to raise instead (see
+[a file or a job is refused as too large](#a-file-or-a-job-is-refused-as-too-large)).
 
 ## OpenRouter answers 403 "Access denied by security policy"
 
@@ -169,6 +170,23 @@ in the client (or remove the connector and add it again), then start a new chat.
 In both cases `eyes_stats` shows today's spend, the local budget and reservations,
 the probes of the model pick, and the key's `limit`, `limit_remaining` and
 `usage_daily`.
+
+## A file or a job is refused as too large
+
+Each size refusal names the limit it hit; nothing is ever truncated. See
+[file size limits](configuration.md#file-size-limits).
+
+| The refusal starts with | What it limits | What to do |
+|---|---|---|
+| `file over max_scan_bytes` | A plain text file, by its size, before it is read (default 1 GiB). | Raise `max_scan_bytes`; `grep`, `time` and `#L` then narrow what goes to the model. |
+| `kept text after filters over max_job_bytes` | The lines left after `grep`, `time` and `#L`, as sent to the model (default 5 MB). | Narrow the input: a `grep` pattern, a `time` window, a `#L` range, fewer files. Or raise `max_job_bytes`. |
+| `document over max_doc_bytes (raw size, images included)` | The raw size of a PDF, Word file, presentation and the like (default 50 MB). | Raise `max_doc_bytes`, or save the text part as a smaller file. |
+| `text extracted from the document over max_file_bytes` | The text extracted from a document (default 2 MB); images do not count. | Raise `max_file_bytes`, or split the document. |
+| `file over max_file_bytes` | A UTF-16 text file or a fetched page, which are read whole (default 2 MB). | Raise `max_file_bytes`, or save the file as UTF-8 (then `max_scan_bytes` applies). |
+
+A glob skips such files and lists them in the header with the same reason. After an
+upgrade from 0.3, a `max_file_bytes` you set no longer limits plain text files:
+`check-config` and `eyes_stats` say so in a `note:` line.
 
 ## A PDF gives no text, or "no usable text layer (scanned PDF?)"
 

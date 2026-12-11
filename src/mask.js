@@ -143,6 +143,45 @@ export function multilineSecrets(lines) {
   return map;
 }
 
+/**
+ * multilineSecrets one line at a time, in file order: next(line) returns what the map
+ * holds for that line ({ kind, block } or null). Fed every line of a file, it gives the
+ * same result as multilineSecrets on the whole file.
+ */
+export class MultilineTracker {
+  constructor() {
+    this.block = 0;
+    this.state = null; // null | { kind: 'pem' } | { kind: 'yaml', keyIndent }
+  }
+
+  next(line) {
+    const s = this.state;
+    if (s?.kind === 'pem') {
+      if (PEM_END.test(line)) {
+        this.state = null;
+        return null;
+      }
+      return { kind: 'pem', block: this.block };
+    }
+    if (s?.kind === 'yaml') {
+      if (line.trim() === '') return null;
+      if (indentOf(line) > s.keyIndent) return { kind: 'yaml', block: this.block };
+      this.state = null;
+    }
+    if (PEM_BEGIN.test(line)) {
+      this.block++;
+      this.state = { kind: 'pem' };
+      return null;
+    }
+    const y = YAML_BLOCK_KEY.exec(line);
+    if (y && isSecretKey(y[3])) {
+      this.block++;
+      this.state = { kind: 'yaml', keyIndent: y[1].length };
+    }
+    return null;
+  }
+}
+
 export function compileExtra(patterns = []) {
   return patterns.map((p, i) => [`extra_${i + 1}`, new RegExp(p, 'g'), () => '[token]']);
 }
@@ -172,20 +211,20 @@ export class Masker {
     const multi = multilineSecrets(lines);
     const want = indices ?? lines.keys();
     const out = new Map();
-    for (const i of want) {
-      const hit = multi.get(i);
-      if (hit) {
-        const line = lines[i];
-        const indent = hit.kind === 'yaml' ? /^[ \t]*/.exec(line)[0] : '';
-        const replacement = hit.kind === 'pem' ? '[key]' : `${indent}[token]`;
-        const masked = !IS_MASK.test(line.trim());
-        out.set(i, { text: masked ? replacement : line, hits: null, block: masked ? `${hit.kind}:${hit.block}` : null });
-      } else {
-        const hits = {};
-        out.set(i, { text: maskLine(lines[i], this.rules, hits), hits, block: null });
-      }
-    }
+    for (const i of want) out.set(i, this.entry(lines[i], multi.get(i)));
     return out;
+  }
+
+  // One line as maskEach gives it; `hit`: its multilineSecrets / MultilineTracker value.
+  entry(line, hit) {
+    if (hit) {
+      const indent = hit.kind === 'yaml' ? /^[ \t]*/.exec(line)[0] : '';
+      const replacement = hit.kind === 'pem' ? '[key]' : `${indent}[token]`;
+      const masked = !IS_MASK.test(line.trim());
+      return { text: masked ? replacement : line, hits: null, block: masked ? `${hit.kind}:${hit.block}` : null };
+    }
+    const hits = {};
+    return { text: maskLine(line, this.rules, hits), hits, block: null };
   }
 
   // Add the masks of these entries (from maskEach) to this.counts; a multi-line
