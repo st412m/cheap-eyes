@@ -4,12 +4,15 @@
 // is pinned to the addresses that passed the check (a custom `lookup`), so a DNS
 // answer that changes between check and connect (rebinding) cannot reach a private
 // address. Through a proxy the proxy resolves the name; the local check is best effort.
+// Timeouts: url_timeout_s caps the whole fetch of a body read whole; a streamed text
+// body (STREAM_TYPES, fetchUrl with `stream`) has it until the headers and then per
+// gap between chunks, so a long but steady download is not cut.
 import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { pipeline } from 'node:stream/promises';
-import { Writable } from 'node:stream';
+import { pipeline as pipe, Transform, Writable } from 'node:stream';
 import zlib from 'node:zlib';
 import { InputError } from '../errors.js';
 import { VERSION } from '../version.js';
@@ -39,7 +42,10 @@ export const ALLOWED_TYPES = new Set([
   'text/plain',
   'text/markdown',
   'text/csv',
+  'text/tab-separated-values',
+  'text/x-log',
   'application/json',
+  'application/x-ndjson',
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
@@ -63,6 +69,11 @@ export const ALLOWED_TYPES = new Set([
   'message/rfc822',
   'application/vnd.ms-outlook',
 ].map((t) => t.toLowerCase()));
+
+// Plain text types: read as a stream (range, time, mask and grep while reading), capped
+// by max_scan_bytes. A body of these types whose content is not plain text (HTML, PDF)
+// is read whole like the other types.
+export const STREAM_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'text/tab-separated-values', 'text/x-log', 'application/json', 'application/x-ndjson']);
 
 export function makeBlockList() {
   const b = new net.BlockList();
@@ -300,6 +311,8 @@ function send(u, { lookup, proxy, env, signal, ua }) {
   });
 }
 
+const DECODERS = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
+
 // Body with the cap enforced while streaming, on the wire and after decompression.
 async function readBody(res, host, max, signal) {
   const enc = String(res.headers['content-encoding'] ?? 'identity').toLowerCase().trim();
@@ -309,8 +322,7 @@ async function readBody(res, host, max, signal) {
     res.destroy();
     throw tooBig();
   }
-  const decoders = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
-  if (enc !== 'identity' && !decoders[enc]) {
+  if (enc !== 'identity' && !DECODERS[enc]) {
     res.destroy();
     throw refuse(`URL refused: unsupported content-encoding ${enc} from ${host}`, 'unsupported content-encoding');
   }
@@ -337,7 +349,7 @@ async function readBody(res, host, max, signal) {
     }
   });
   try {
-    const stages = enc === 'identity' ? [res, counter] : [res, decoders[enc]({ maxOutputLength: max + 1 }), counter];
+    const stages = enc === 'identity' ? [res, counter] : [res, DECODERS[enc]({ maxOutputLength: max + 1 }), counter];
     await pipeline(...stages, { signal });
   } catch (e) {
     if (over) throw tooBig();
@@ -346,17 +358,150 @@ async function readBody(res, host, max, signal) {
   return Buffer.concat(chunks);
 }
 
+function timedOut(config, host) {
+  return refuse(`URL timed out after ${config.url_timeout_s} s (url_timeout_s): ${host}`, 'URL timed out');
+}
+
+export function scanTooLargeUrl(host, max) {
+  return refuse(`URL refused: ${host} sent more than max_scan_bytes ${max} (plain text is streamed); to read it, raise max_scan_bytes (grep and time then narrow what goes to the model)`, 'response over max_scan_bytes');
+}
+
+/**
+ * A response body read chunk by chunk: read() → Buffer (decompressed) or null at the
+ * end. Each read waits at most url_timeout_s for data. The cap is checked on the wire
+ * and after decompression; limit('scan' | 'url') picks max_scan_bytes or max_url_bytes.
+ * peek(n) reads ahead without consuming; readAll() reads the rest whole under the
+ * total timeout left from the request. `size`: Content-Length of an uncompressed body.
+ */
+export class ResponseBytes {
+  constructor({ res, agent, host, config, deadline }) {
+    Object.assign(this, { res, agent, host, config, deadline });
+    const enc = String(res.headers['content-encoding'] ?? 'identity').toLowerCase().trim();
+    const len = Number(res.headers['content-length']);
+    this.declared = Number.isFinite(len) ? len : null;
+    this.size = enc === 'identity' ? this.declared : null;
+    this.kind = null;
+    this.max = Math.max(config.max_scan_bytes, config.max_url_bytes);
+    this.wire = 0;
+    this.decoded = 0;
+    this.ahead = [];
+    this.over = false;
+    this.stalled = false;
+    this.expired = false;
+    this.timer = null;
+    this.closed = false;
+    const counter = new Transform({
+      transform: (chunk, _e, cb) => {
+        this.wire += chunk.length;
+        if (this.wire > this.max) {
+          this.over = true;
+          return cb(this.tooBig());
+        }
+        cb(null, chunk);
+      },
+    });
+    const stages = enc === 'identity' ? [res, counter] : [res, counter, DECODERS[enc]({ maxOutputLength: this.max + 1 })];
+    this.out = pipe(...stages, () => {});
+    this.it = this.out[Symbol.asyncIterator]();
+  }
+
+  tooBig() {
+    return this.kind === 'scan' ? scanTooLargeUrl(this.host, this.max) : refuse(`URL refused: ${this.host} sent more than max_url_bytes ${this.max}`, 'response too large');
+  }
+
+  async open() {}
+
+  // The cap from now on; throws when what was read is already over it.
+  limit(kind) {
+    this.kind = kind;
+    this.max = kind === 'scan' ? this.config.max_scan_bytes : this.config.max_url_bytes;
+    if ((this.declared !== null && this.declared > this.max) || this.wire > this.max || this.decoded > this.max) throw this.tooBig();
+  }
+
+  async pull(ms, onTimeout) {
+    if (this.closed) return null;
+    const timer = setTimeout(() => {
+      onTimeout();
+      this.out.destroy(new Error('timeout'));
+    }, Math.max(1, ms));
+    try {
+      const { value, done } = await this.it.next();
+      if (done) return null;
+      this.decoded += value.length;
+      if (this.decoded > this.max) {
+        this.over = true;
+        throw this.tooBig();
+      }
+      return value;
+    } catch (e) {
+      if (e instanceof InputError) throw e;
+      if (this.over) throw this.tooBig();
+      if (this.stalled) throw refuse(`URL stalled: no data for ${this.config.url_timeout_s} s (url_timeout_s): ${this.host}`, 'URL stalled');
+      if (this.expired) throw timedOut(this.config, this.host);
+      throw refuse(`URL fetch failed: ${this.host} (${e.code ?? e.message})`, 'URL fetch failed');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async read() {
+    if (this.ahead.length) return this.ahead.shift();
+    return this.pull(this.config.url_timeout_s * 1000, () => (this.stalled = true));
+  }
+
+  async peek(n) {
+    let have = this.ahead.reduce((s, b) => s + b.length, 0);
+    while (have < n) {
+      const b = await this.pull(this.config.url_timeout_s * 1000, () => (this.stalled = true));
+      if (!b) break;
+      this.ahead.push(b);
+      have += b.length;
+    }
+    return Buffer.concat(this.ahead);
+  }
+
+  async readAll() {
+    const parts = this.ahead;
+    this.ahead = [];
+    for (;;) {
+      const b = await this.pull(this.deadline - Date.now(), () => (this.expired = true));
+      if (!b) break;
+      parts.push(b);
+    }
+    return Buffer.concat(parts);
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.out.destroy();
+    this.res.destroy();
+    this.agent.destroy();
+  }
+}
+
 /**
  * GET `raw` with the guard, manual redirects (at most 5, each re-checked), a timeout
- * and a size cap. Returns { buf, contentType, mime, finalUrl, status }.
- * `deps` (tests): resolve, isBlocked, ports, env.
+ * and a size cap. Returns { buf, contentType, mime, finalUrl, status }; with `stream`
+ * a body of a STREAM_TYPES type comes as { body: ResponseBytes } instead of buf, and
+ * the caller closes it. `deps` (tests): resolve, isBlocked, ports, env.
  */
-export async function fetchUrl(raw, { config, deps = {} }) {
+export async function fetchUrl(raw, { config, deps = {}, stream = false }) {
   const resolve = deps.resolve ?? defaultResolve;
   const isBlocked = deps.isBlocked ?? isBlockedAddress;
   const ports = deps.ports === undefined ? ALLOWED_PORTS : deps.ports;
   const env = deps.env ?? process.env;
-  const signal = AbortSignal.timeout(config.url_timeout_s * 1000);
+  const deadline = Date.now() + config.url_timeout_s * 1000;
+  const ctl = new AbortController();
+  const total = setTimeout(() => ctl.abort(), config.url_timeout_s * 1000);
+  try {
+    return await fetchHops(raw, { config, deps, stream, resolve, isBlocked, ports, env, signal: ctl.signal, deadline });
+  } finally {
+    clearTimeout(total);
+  }
+}
+
+async function fetchHops(raw, { config, deps, stream, resolve, isBlocked, ports, env, signal, deadline }) {
   // The same User-Agent on the direct and the proxied path and on every redirect hop.
   const ua = userAgent(config.url_contact);
   let u = parseUrlEntry(raw);
@@ -370,10 +515,11 @@ export async function fetchUrl(raw, { config, deps = {} }) {
       sent = await send(u, { lookup, proxy, env, signal, ua });
     } catch (e) {
       if (e.code === 'ECHEAPEYES_BLOCKED') throw blockedHost(host);
-      if (signal.aborted) throw refuse(`URL timed out after ${config.url_timeout_s} s (url_timeout_s): ${host}`, 'URL timed out');
+      if (signal.aborted) throw timedOut(config, host);
       throw refuse(`URL fetch failed: ${host} (${e.code ?? e.message})`, 'URL fetch failed');
     }
     const { res, agent } = sent;
+    let handedOver = false;
     try {
       if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
         res.resume();
@@ -401,17 +547,27 @@ export async function fetchUrl(raw, { config, deps = {} }) {
         res.resume();
         throw refuse(`URL refused: content type ${mime || '(none)'} from ${host} is not read (text, HTML, PDF, Word, RTF, PowerPoint, OpenDocument text and presentations, EPUB, FB2, EML, MSG only)`, `content type ${mime || '(none)'} refused`);
       }
+      if (stream && STREAM_TYPES.has(mime)) {
+        const enc = String(res.headers['content-encoding'] ?? 'identity').toLowerCase().trim();
+        if (enc !== 'identity' && !DECODERS[enc]) {
+          res.destroy();
+          throw refuse(`URL refused: unsupported content-encoding ${enc} from ${host}`, 'unsupported content-encoding');
+        }
+        const body = new ResponseBytes({ res, agent, host, config, deadline });
+        handedOver = true;
+        return { body, contentType, mime, finalUrl: u.toString(), status: res.statusCode };
+      }
       let buf;
       try {
         buf = await readBody(res, host, config.max_url_bytes, signal);
       } catch (e) {
         if (e instanceof InputError) throw e;
-        if (signal.aborted) throw refuse(`URL timed out after ${config.url_timeout_s} s (url_timeout_s): ${host}`, 'URL timed out');
+        if (signal.aborted) throw timedOut(config, host);
         throw refuse(`URL fetch failed: ${host} (${e.code ?? e.message})`, 'URL fetch failed');
       }
       return { buf, contentType, mime, finalUrl: u.toString(), status: res.statusCode };
     } finally {
-      agent.destroy();
+      if (!handedOver) agent.destroy();
     }
   }
 }

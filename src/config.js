@@ -92,6 +92,17 @@ function makeSchema(platform) {
       daily_budget_usd: z.number().positive().nullable().default(1.0),
       // Plain text files read as a stream: the file.
       max_scan_bytes: posInt.default(1024 * MB),
+      // Plain text whose head is not valid UTF-8 is decoded with this charset; null,
+      // "" or "off" switches it off. Absent: DEFAULT_CHARSET_FALLBACK when this Node
+      // can decode it.
+      text_charset_fallback: z
+        .string()
+        .nullable()
+        .optional()
+        .superRefine((v, ctx) => {
+          if (charsetOff(v)) return;
+          if (!charsetName(v)) ctx.addIssue({ code: 'custom', message: `not a charset this Node can decode (a WHATWG encoding label such as windows-1251, koi8-r, iso-8859-5), or "off"` });
+        }),
       // The text extracted from a document (and UTF-16 text and pages, read whole).
       max_file_bytes: posInt.default(2 * MB),
       // Raw size of a document before extraction.
@@ -152,6 +163,21 @@ function makeSchema(platform) {
         }
       }
     });
+}
+
+export const DEFAULT_CHARSET_FALLBACK = 'windows-1251';
+
+export function charsetOff(v) {
+  return v === undefined || v === null || v.trim() === '' || v.trim().toLowerCase() === 'off';
+}
+
+// The canonical name of a WHATWG encoding label this Node decodes, or null.
+export function charsetName(label) {
+  try {
+    return new TextDecoder(label.trim()).encoding;
+  } catch {
+    return null;
+  }
 }
 
 export function isValidTimeZone(tz) {
@@ -263,7 +289,14 @@ export function parseConfig(raw, { platform = process.platform, file = '(config)
   cfg.read_roots = cfg.read_roots.map((p) => api.resolve(p));
   cfg.write_roots = cfg.write_roots.map((p) => api.resolve(p));
   if (cfg.export_dir) cfg.export_dir = api.resolve(cfg.export_dir);
+  cfg.text_charset_fallback = resolveCharsetFallback(raw?.text_charset_fallback);
   return cfg;
+}
+
+// text_charset_fallback as the server uses it: a canonical charset name or null.
+export function resolveCharsetFallback(v) {
+  if (v === undefined) return charsetName(DEFAULT_CHARSET_FALLBACK);
+  return charsetOff(v) ? null : charsetName(v);
 }
 
 // The settings file in force: the first existing candidate. With none, the file
@@ -289,6 +322,7 @@ export const SETTING_KEYS = Object.keys(makeSchema('linux').shape).filter((k) =>
 const ROOTS_ENV = 'CHEAP_EYES_READ_ROOTS';
 const BUDGET_ENV = 'CHEAP_EYES_DAILY_BUDGET_USD';
 const SCAN_ENV = 'CHEAP_EYES_MAX_SCAN_BYTES';
+const CHARSET_ENV = 'CHEAP_EYES_TEXT_CHARSET_FALLBACK';
 
 // CHEAP_EYES_READ_ROOTS: absolute paths joined by the platform's path delimiter
 // (";" on Windows, ":" elsewhere); empty items dropped. Undefined when not set.
@@ -338,6 +372,16 @@ export function scanBytesFromEnv(env = process.env) {
   const n = /^\d+$/.test(v) ? Number(v) : NaN;
   if (!(n > 0) || !Number.isSafeInteger(n)) throw new ConfigError(`env ${SCAN_ENV}: must be a positive whole number of bytes, got ${JSON.stringify(raw)}`, { kind: 'env', envVar: SCAN_ENV });
   return n;
+}
+
+// CHEAP_EYES_TEXT_CHARSET_FALLBACK: a charset label, or "off".
+export function charsetFromEnv(env = process.env) {
+  const raw = envValue(env, CHARSET_ENV);
+  if (raw === undefined) return undefined;
+  if (charsetOff(raw)) return null;
+  const name = charsetName(raw);
+  if (!name) throw new ConfigError(`env ${CHARSET_ENV}: not a charset this Node can decode (a WHATWG encoding label such as windows-1251), or "off", got ${JSON.stringify(raw)}`, { kind: 'env', envVar: CHARSET_ENV });
+  return name;
 }
 
 function isDirectory(p) {
@@ -440,6 +484,12 @@ export function loadConfig(opts = {}) {
   if (envScan !== undefined) {
     config.max_scan_bytes = envScan;
     sources.max_scan_bytes = `env ${SCAN_ENV}`;
+  }
+
+  const envCharset = charsetFromEnv(env);
+  if (envCharset !== undefined) {
+    config.text_charset_fallback = envCharset;
+    sources.text_charset_fallback = `env ${CHARSET_ENV}`;
   }
 
   const stateDir = resolveStateDir(config, { env, platform, homedir, cwd });

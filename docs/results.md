@@ -30,13 +30,13 @@ without the original file or page:
 |---|---|
 | `<n>.txt` | The extracted, normalised, masked text, numbered exactly as sent (`L12\| …`), with the page and section marker lines. |
 | `<n>.json` | The marker lines, the page table of a PDF (`page_starts`) and the sections (`sections`: `kind`, `n`, `label`, `start`, `end`, 1-based lines, `end` inclusive) that give the places in refs. |
-| `index.json` | Per source: `name`, `kind` (`file` or `url`), the path or the URL (query values masked), the final URL after redirects, content type, format, size, sha256 of the raw input, fetch time, pages, lines. |
+| `index.json` | Per source: `name`, `kind` (`file` or `url`), the path or the URL (query values masked), the final URL after redirects, content type, format, `encoding` (the charset of text) and `encoding_note` (why it is not UTF-8: `fallback: not valid UTF-8` or `Content-Type`), size, sha256 of the raw input, fetch time, pages, lines. |
 
 `eyes_result {id, source: "<name>"}` pages and greps it (see
 [tools](tools.md#eyes_result)). Plain local text files of `extract`, `draft` and
 `edits` jobs get no copy: the file itself is the source. A plain local text file of a
-`schema` job is read as a stream, so its copy holds the lines sent to the model, with
-their own numbers; `index.json` gives `lines_kept` when not every line was sent, and
+`schema` job, and a URL served as plain text, are read as a stream, so the copy holds
+the lines sent to the model, with their own numbers; `index.json` gives `lines_kept` when not every line was sent, and
 `lines` is `null` when a `#L` range stopped the reading (the sha256 still covers the
 whole file). Source copies are pruned with their result and count toward
 `results_max_mb`.

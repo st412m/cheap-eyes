@@ -59,10 +59,21 @@ URL is refused.
 - At most 5 redirects, each one checked again; `url_timeout_s` (30) for the whole
   fetch; `max_url_bytes` (10 MB) counted while streaming, after decompression too —
   over it the URL is refused, never truncated.
+- Plain text is read as a stream, like a local text file: a body served as
+  `text/plain`, `text/markdown`, `text/csv`, `text/tab-separated-values`, `text/x-log`,
+  `application/json` or `application/x-ndjson` whose content is plain text (not HTML,
+  a PDF or UTF-16) goes line by line through `grep`, `time` and masking while it
+  arrives, and only the kept lines are held. Its cap is `max_scan_bytes` (1 GiB), not
+  `max_url_bytes`; over it the URL is refused as soon as the body crosses it.
+  `url_timeout_s` then limits the wait for the response headers and each gap between
+  chunks, not the whole download. The charset is the one in `Content-Type`, otherwise
+  as for files ([charset](configuration.md#charset-of-plain-text)). Its source copy
+  holds the lines sent.
 - Private, loopback, link-local and other local addresses are refused, before the
   request and at connect time: see [URL fetch](security.md#url-fetch).
 - Content types read: `text/html`, `application/xhtml+xml`, `text/plain`,
-  `text/markdown`, `text/csv`, `application/json`, `application/pdf`, the Word types
+  `text/markdown`, `text/csv`, `text/tab-separated-values`, `text/x-log`,
+  `application/json`, `application/x-ndjson`, `application/pdf`, the Word types
   (DOCX, DOCM, DOTX, DOTM, DOC), `application/rtf`, `text/rtf`, the PowerPoint types
   (PPTX, PPTM, POTX, POTM, PPSX, PPT), the OpenDocument text and presentation types
   (ODT, OTT, ODP, OTP), `application/epub+zip`, `application/x-fictionbook+xml`,

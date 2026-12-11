@@ -30,7 +30,7 @@ const NUMBERS = new Set([
   'max_price_usd_per_mtok.out',
 ]);
 const BOOLS = new Set(['allow_raw_model_ids', 'url_input']);
-const STRINGS = new Set(['url_contact', 'time.default_tz', 'defaults.extract', 'defaults.draft', 'defaults.edits', 'defaults.schema']);
+const STRINGS = new Set(['url_contact', 'text_charset_fallback', 'time.default_tz', 'defaults.extract', 'defaults.draft', 'defaults.edits', 'defaults.schema']);
 
 const CAP = 'max_price_usd_per_mtok';
 const CAP_USAGE = `${CAP} takes two numbers, in then out (USD per 1M tokens): cheap-eyes set ${CAP} <in> <out>; no value removes the cap; ${CAP}.in or .out changes one half of an existing cap`;

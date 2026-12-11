@@ -9,7 +9,7 @@ import { BudgetError, ledgerFor } from './budget.js';
 import { InputError } from './errors.js';
 import { expandFiles } from './input/files.js';
 import { compileCheck, GrepStream } from './input/grep.js';
-import { openSource, readUrlSource } from './input/extract.js';
+import { openSource, openUrlSource } from './input/extract.js';
 import { arraySource, JobBudget, jobTooLarge, scanSource } from './input/scan.js';
 import { writeSources } from './sources.js';
 import { assignNames, chunkBlocks, estimateTokens, fileHeader, fileItems, splitChunk } from './input/render.js';
@@ -111,7 +111,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
     for (const f of files) {
       let opened;
       try {
-        opened = f.url ? { read: await readUrlSource(f.url, { name: f.given, config, deps: urlDeps, now }) } : await openSource(f.real, { name: f.given, config });
+        opened = f.url ? await openUrlSource(f.url, { name: f.given, config, deps: urlDeps, now }) : await openSource(f.real, { name: f.given, config });
       } catch (e) {
         if (e instanceof InputError && !f.literal) {
           skipped.push({ path: f.given, reason: e.reason ?? e.message.replace(/: .*$/, '') });
@@ -120,7 +120,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
         throw e;
       }
       const { reader } = opened;
-      const read = opened.read ?? { format: 'text', encoding: reader.encoding, markers: [], sections: [], pageStarts: null, pagesWithoutText: [], warnings: [] };
+      const read = opened.read ?? { format: 'text', encoding: reader.encoding, encodingNote: reader.encodingNote, markers: [], sections: [], pageStarts: null, pagesWithoutText: [], warnings: [], meta: opened.meta };
       // A source copy of a document or page holds every line masked; the copy of a
       // streamed file holds the kept lines. The counts cover only sent lines.
       const keep = keepsSource(f, read, mode);
@@ -142,7 +142,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
         await reader?.close();
       }
       if (reader) Object.assign(read, { bytes: reader.complete ? reader.bytes : reader.size, sha256: reader.sha256 });
-      blocks.push({ file: f, nums: s.nums, masked: s.masked, all: s.all, total: s.total, matches: s.matches, encoding: read.encoding, bytes: read.bytes, read, keep });
+      blocks.push({ file: f, nums: s.nums, masked: s.masked, all: s.all, total: s.total, matches: s.matches, encoding: read.encoding, encodingNote: read.encodingNote ?? null, bytes: read.bytes, read, keep });
     }
   } finally {
     grep?.close();
@@ -204,6 +204,8 @@ export async function prepareInput(args, { config, platform = process.platform, 
         path: b.file.real,
         meta: b.read.meta,
         format: b.read.format,
+        encoding: b.encoding,
+        ...(b.encodingNote ? { encodingNote: b.encodingNote } : {}),
         bytes: b.bytes,
         sha256: b.read.sha256,
         ...(b.all ? { lines: b.all } : { numbered: b.nums.map((n) => [n, b.masked.get(n - 1)]), linesTotal: b.total }),
@@ -217,6 +219,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
       bytes: b.bytes,
       format: b.read.format,
       encoding: b.encoding,
+      ...(b.encodingNote ? { encoding_note: b.encodingNote } : {}),
       lines_total: b.total,
       lines_sent: b.nums.length,
       ...(b.matches !== undefined ? { matches: b.matches } : {}),
@@ -462,6 +465,8 @@ function commonLines(input) {
   }
   for (const w of input.warnings.slice(0, 10)) lines.push(w);
   if (input.warnings.length > 10) lines.push(`… +${input.warnings.length - 10} more warnings (see check.json)`);
+  // Text not read as UTF-8 by default: the charset used and why.
+  for (const f of input.files.filter((x) => x.encoding_note)) lines.push(`charset: ${input.multi ? `${f.name}: ` : ''}${f.encoding} (${f.encoding_note})`);
   lines.push(`masks: ${countsText(input.masks)}; in task: ${countsText(input.taskMasks)}`);
   const f = input.filters;
   if (f.range) lines.push(`range: L${f.range.start}-L${f.range.end}`);

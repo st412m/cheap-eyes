@@ -204,3 +204,31 @@ test('Home Assistant app: the options map to max_scan_bytes; max_file_bytes is n
   assert.equal(parseConfig(without, { platform: 'linux' }).max_scan_bytes, 1024 * 1024 * 1024);
   for (const out of [withValue, without]) assert.equal('max_file_bytes' in out, false);
 });
+
+test('Home Assistant app: text_charset_fallback option; empty is off, the default is left to the server', () => {
+  const yaml = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'config.yaml'), 'utf8');
+  assert.match(yaml, /\n {2}text_charset_fallback: windows-1251\n/);
+  assert.match(yaml, /\n {2}text_charset_fallback: str\?\n/);
+  const tr = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'translations', 'en.yaml'), 'utf8');
+  assert.match(tr, /\n {2}text_charset_fallback:\n {4}name: /);
+});
+
+test('Home Assistant app: the options map to text_charset_fallback', { skip: !HAS_JQ && 'jq is not installed' }, () => {
+  const options = { read_roots: ['/share'], models: [], defaults: {}, max_price_usd_per_mtok: {}, daily_budget_usd: 1, results_retention_days: 14, export_retention_days: 0, time_default_tz: 'UTC', url_input: true, log_level: 'info' };
+  const map = (o) => {
+    const r = spawnSync('jq', [JQ], { input: JSON.stringify(o), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  for (const [given, written, resolved] of [
+    ['windows-1251', undefined, 'windows-1251'],
+    ['Windows-1251', undefined, 'windows-1251'],
+    ['koi8-r', 'koi8-r', 'koi8-r'],
+    ['', 'off', null],
+    [undefined, 'off', null],
+  ]) {
+    const out = map(given === undefined ? options : { ...options, text_charset_fallback: given });
+    assert.equal(out.text_charset_fallback, written, String(given));
+    assert.equal(parseConfig(out, { platform: 'linux' }).text_charset_fallback, resolved, String(given));
+  }
+});

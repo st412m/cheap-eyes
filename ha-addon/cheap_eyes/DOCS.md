@@ -37,6 +37,7 @@ built-in test job and pins the ones that pass (see [Models](#models-and-guardrai
 | `https_proxy` | empty | Empty: direct connection. Otherwise a proxy URL for the calls to openrouter.ai and for `https://` pages in a job. |
 | `url_input` | on | Allow `http(s)` URLs in `eyes_run` files; the app fetches the page itself. Off: URLs are refused. |
 | `max_scan_bytes` | `1073741824` (1 GiB) | The largest plain text file (logs, notes, CSV) the app reads, in bytes; a larger one is refused before it is read. The file is read as a stream: `grep`, `time` and line ranges pick what goes to the model, which is capped at 5 MB. Empty = 1 GiB. |
+| `text_charset_fallback` | `windows-1251` | Plain text (files and text pages) whose first 64 KiB are not valid UTF-8 is read in this charset (any WHATWG label: `koi8-r`, `iso-8859-5`, …). Empty = off: such bytes are read as UTF-8 and become `�`. A text that starts as valid UTF-8 and has bad bytes later stays UTF-8. |
 | `url_contact` | not set | Optional, leave empty. Only for sites that refuse automated fetches without a contact (HTTP 403). The value is sent to every site the app fetches; it does not need to be a real address, e.g. `cheap-eyes@example.com`. 1–100 printable ASCII characters without `(`, `)` or `;`. |
 | `log_level` | `info` | `debug` or `trace` also prints the resolved settings at start (no secrets). |
 

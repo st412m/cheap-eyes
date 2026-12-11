@@ -29,6 +29,9 @@ fi
 # No models -> no defaults either (they would name aliases that do not exist): the
 # server then picks models itself on the first job and pins the pick in /data.
 # export_dir set -> it is also the only write root; empty -> export off.
+# text_charset_fallback empty -> "off"; windows-1251, the server default, is left out:
+# a Node build without that charset then starts with the fallback off (check-config
+# says why) instead of refusing the settings.
 jq '
   def idlist: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
   def params(r): if r == "none" or r == "low" then {params: {reasoning: {effort: r}}} else {} end;
@@ -48,6 +51,9 @@ jq '
   + (if (.export_dir | nonempty) then {write_roots: [.export_dir], export_dir: .export_dir} else {} end)
   + (if (.url_contact | nonempty) then {url_contact: .url_contact} else {} end)
   + (if .max_scan_bytes != null then {max_scan_bytes: .max_scan_bytes} else {} end)
+  + (if (.text_charset_fallback | nonempty) | not then {text_charset_fallback: "off"}
+     elif (.text_charset_fallback | ascii_downcase) == "windows-1251" then {}
+     else {text_charset_fallback: .text_charset_fallback} end)
   | if (.models | length) == 0 then del(.defaults) else . end
 ' "${OPTIONS}" > "${CONFIG}"
 

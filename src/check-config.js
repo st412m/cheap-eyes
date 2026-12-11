@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { configErrorAction, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, settingsUi } from './actions.js';
 import { launcherProxyPlan, switchOnInProcess } from './stdio-proxy.js';
-import { DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, hasOpenRouterKey, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
+import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, hasOpenRouterKey, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
 import { BUILTIN_CAP, capText, pinSummary } from './pick.js';
@@ -10,6 +10,13 @@ import { readStored, tokenPath } from './token.js';
 import { VERSION } from './version.js';
 
 export { proxyState };
+
+// text_charset_fallback: the charset, or off and why.
+function charsetLine(c, sources) {
+  if (c.text_charset_fallback) return `${c.text_charset_fallback} (plain text whose first 64 KiB are not valid UTF-8)`;
+  if (sources.text_charset_fallback === 'default') return `off (${DEFAULT_CHARSET_FALLBACK} is not available in this Node build)`;
+  return 'off';
+}
 
 function exists(p) {
   try {
@@ -165,10 +172,11 @@ export async function checkConfig(opts = {}) {
     `limits:         plain text file ${c.max_scan_bytes} B (max_scan_bytes), job ${c.max_job_bytes} B, ${c.max_files} files, concurrency ${c.concurrency}, timeout ${c.timeout_s} s${note('max_scan_bytes', 'max_job_bytes', 'max_files', 'concurrency', 'timeout_s')}`,
   );
   out.push(`documents:      raw ${c.max_doc_bytes} B (max_doc_bytes), extracted text ${c.max_file_bytes} B (max_file_bytes), extraction timeout ${c.extract_timeout_s} s${note('max_doc_bytes', 'max_file_bytes', 'extract_timeout_s')}`);
+  out.push(`charset:        fallback ${charsetLine(c, sources)}${note('text_charset_fallback')}`);
   const fileNote = maxFileBytesNote(loaded);
   if (fileNote) out.push(`note:           ${fileNote}`);
   out.push(
-    `url input:      ${c.url_input ? `on, timeout ${c.url_timeout_s} s, max ${c.max_url_bytes} B per URL; contact ${c.url_contact || 'none (url_contact)'}` : 'off (url_input: false)'}${note('url_input', 'url_timeout_s', 'max_url_bytes', 'url_contact')}`,
+    `url input:      ${c.url_input ? `on, timeout ${c.url_timeout_s} s, max ${c.max_url_bytes} B per URL (plain text: streamed up to max_scan_bytes, timeout per gap); contact ${c.url_contact || 'none (url_contact)'}` : 'off (url_input: false)'}${note('url_input', 'url_timeout_s', 'max_url_bytes', 'url_contact')}`,
   );
   out.push(`mask extra:     ${c.mask.extra_patterns.length} pattern(s)${note('mask')}`);
   out.push(`hook max bytes: ${c.hook.max_bytes}${note('hook')}`);

@@ -4,9 +4,10 @@
 //              for a streamed plain text file only the lines sent, with their numbers
 //   <n>.json   { markers, page_starts, sections }
 //   index.json [{ n, name, kind: file|url, path | url, final_url, content_type, format,
-//                 bytes, sha256, fetched_at, pages, lines, lines_kept? }]; lines is
+//                 encoding, encoding_note?, bytes, sha256, fetched_at, pages, lines, lines_kept? }]; lines is
 //              null when a #L range stopped the reading, lines_kept is set when
-//              only some lines were kept
+//              only some lines were kept; encoding (text only) is the charset read,
+//              encoding_note why it is not UTF-8
 // Quote checks, page maps and later verification (eyes_result source) work from
 // these without the original file or page.
 import fs from 'node:fs/promises';
@@ -30,7 +31,7 @@ export function renderSource(lines, markers = []) {
 }
 
 /**
- * `copies`: [{ name, kind, path?, meta?, format, bytes, sha256, lines | numbered,
+ * `copies`: [{ name, kind, path?, meta?, format, encoding?, encodingNote?, bytes, sha256, lines | numbered,
  * linesTotal?, markers, pageStarts, sections }]; `numbered`: [[n, text]] for a copy of
  * the kept lines only.
  */
@@ -50,6 +51,8 @@ export async function writeSources(resultsDir, id, copies) {
       kind: c.kind,
       ...(c.kind === 'url' ? { url: c.meta.url, final_url: c.meta.final_url, content_type: c.meta.content_type, fetched_at: c.meta.fetched_at } : { path: c.path }),
       format: c.format,
+      ...(c.encoding ? { encoding: c.encoding } : {}),
+      ...(c.encodingNote ? { encoding_note: c.encodingNote } : {}),
       bytes: c.bytes,
       sha256: c.sha256,
       pages: c.pageStarts ? c.pageStarts.length : null,

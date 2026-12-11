@@ -223,7 +223,7 @@ test('range, time and grep (with context) over the stream = the 0.3 pipeline ove
 });
 
 test('range: reading stops after its end; the total is known only when nothing follows', async () => {
-  const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`);
+  const lines = Array.from({ length: 20000 }, (_, i) => `line ${i + 1}`);
   const f = file(lines.join('\n') + '\n');
   const open = async () => {
     const r = new LineReader(f, { chunkBytes: 1024 });
@@ -236,7 +236,8 @@ test('range: reading stops after its end; the total is known only when nothing f
   assert.equal(s.total, null);
   assert.equal(s.more, true);
   assert.equal(r.complete, false);
-  assert.ok(r.bytes < 20000, `read ${r.bytes} bytes`);
+  // The head (64 KiB, for the charset check) and one more chunk at most.
+  assert.ok(r.bytes < 64 * 1024 + 4096, `read ${r.bytes} bytes`);
   await r.close();
 
   for (const [data, more] of [
@@ -253,7 +254,7 @@ test('range: reading stops after its end; the total is known only when nothing f
     assert.equal(s.total, more ? null : 2, JSON.stringify(data));
   }
   r = await open();
-  await assert.rejects(scanSource(r, { name: 'f', masker: new Masker(), range: { start: 6000, end: 6001 } }), /^InputError: range starts after the end of f \(5000 lines\)$/);
+  await assert.rejects(scanSource(r, { name: 'f', masker: new Masker(), range: { start: 30000, end: 30001 } }), /^InputError: range starts after the end of f \(20000 lines\)$/);
   await r.close();
 });
 
@@ -302,4 +303,131 @@ test('a file that grows past max_scan_bytes while it is read is refused', async 
   const r = new LineReader(f, { chunkBytes: 1024, maxBytes: 3000, tooLarge: (b) => new Error(`over: ${b}`) });
   await assert.rejects(r.open(), /^Error: over: \d+$/);
   await r.close();
+});
+
+// ---- charset: text_charset_fallback and a given charset ----
+
+const FALLBACK = 'windows-1251';
+const lines1251 = (b) => {
+  const parts = new TextDecoder(FALLBACK).decode(b).replace(/\r/g, '').split('\n');
+  if (parts.length > 1 && parts.at(-1) === '') parts.pop();
+  return parts[0] === '' && parts.length === 1 ? [] : parts;
+};
+const isUtf8 = (b) => {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(b);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function streamedWith(f, opts) {
+  const r = new LineReader(f, opts);
+  await r.open();
+  const lines = [];
+  try {
+    for (let l = await r.next(); l !== null; l = await r.next()) lines.push(l);
+  } finally {
+    await r.close();
+  }
+  return { lines, encoding: r.encoding, note: r.encodingNote, bytes: r.bytes, sha256: r.sha256 };
+}
+
+test('fallback on: valid UTF-8 stays as doclines reads it; text whose head is not UTF-8 is decoded with the fallback', async () => {
+  for (const [label, data] of Object.entries(CASES)) {
+    if (label.startsWith('nul at body byte')) continue; // binary, refused either way
+    const f = file(data);
+    const raw = fs.readFileSync(f);
+    const want = await readSource(f, { config: WHOLE });
+    const body = raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? raw.subarray(3) : raw;
+    const utf8 = body === raw ? isUtf8(raw) : true;
+    for (const chunk of raw.length > 100000 ? [65536] : [1, 3, 8192]) {
+      const got = await streamedWith(f, { chunkBytes: chunk, fallback: FALLBACK });
+      if (utf8) {
+        assert.deepEqual(got.lines, want.lines, `${label}, chunk ${chunk}`);
+        assert.equal(got.encoding, 'utf-8', label);
+        assert.equal(got.note, null, label);
+      } else {
+        assert.deepEqual(got.lines, lines1251(raw), `${label}, chunk ${chunk}`);
+        assert.equal(got.encoding, 'windows-1251', label);
+        assert.equal(got.note, 'fallback: not valid UTF-8', label);
+      }
+      assert.equal(got.bytes, want.bytes, label);
+      assert.equal(got.sha256, want.sha256, label);
+    }
+  }
+});
+
+test('fallback: windows-1251 text decodes to the right Cyrillic', async () => {
+  const f = file(CASES['cp1251 (single byte)']);
+  const got = await streamedWith(f, { fallback: FALLBACK, chunkBytes: 5 });
+  assert.deepEqual(got.lines, ['Привет, мир', 'строка 2 — ёЁ', 'end']);
+  assert.equal(got.encoding, 'windows-1251');
+  // Off: U+FFFD as doclines gives.
+  const off = await streamedWith(f, { fallback: null });
+  assert.deepEqual(off.lines, (await readSource(f, { config: WHOLE })).lines);
+  assert.ok(off.lines[0].includes('�'));
+  assert.equal(off.encoding, 'utf-8');
+});
+
+test('fallback: the head decides; a cut sequence at the end of the head is not an error, at the end of a short file it is', async () => {
+  // Valid head, invalid bytes later: UTF-8 with U+FFFD.
+  const late = file(Buffer.concat([Buffer.alloc(70000, 0x61), Buffer.from([0x0a, 0xcf, 0xf0, 0x0a])]));
+  let got = await streamedWith(late, { fallback: FALLBACK, chunkBytes: 4096 });
+  assert.equal(got.encoding, 'utf-8');
+  assert.equal(got.lines[1], '��');
+  // A 2-byte character cut by the 64 KiB boundary: still UTF-8.
+  const cut = file(Buffer.concat([Buffer.alloc(65535, 0x61), Buffer.from('ж\n', 'utf8')]));
+  got = await streamedWith(cut, { fallback: FALLBACK });
+  assert.equal(got.encoding, 'utf-8');
+  assert.equal(got.lines[0].at(-1), 'ж');
+  // A short file whose last byte starts a sequence: not UTF-8.
+  got = await streamedWith(file(cp1251('тест а')), { fallback: FALLBACK });
+  assert.deepEqual(got.lines, ['тест а']);
+  assert.equal(got.encoding, 'windows-1251');
+  // A UTF-8 BOM always means UTF-8.
+  got = await streamedWith(file(bom(cp1251('мир\n'))), { fallback: FALLBACK });
+  assert.equal(got.encoding, 'utf-8');
+  assert.deepEqual(got.lines, ['���']);
+  // Another fallback charset.
+  got = await streamedWith(file(Buffer.from([0xcd, 0xc9, 0xd2, 0x0a])), { fallback: 'koi8-r' });
+  assert.deepEqual(got.lines, ['мир']);
+  assert.equal(got.encoding, 'koi8-r');
+});
+
+test('openSource passes text_charset_fallback; off reads as doclines does', async () => {
+  const f = file(CASES['cp1251 (single byte)'], 'cp.log');
+  for (const [fallback, encoding] of [[FALLBACK, 'windows-1251'], [null, 'utf-8']]) {
+    const o = await openSource(f, { name: 'cp.log', config: { ...WHOLE, text_charset_fallback: fallback } });
+    assert.equal(o.reader.encoding, encoding);
+    await o.reader.close();
+  }
+});
+
+test('a given charset (Content-Type) = doclines extract with that Content-Type; a BOM wins over it', async () => {
+  const { extract } = await import('doclines');
+  const cases = [
+    [cp1251('Привет\r\nмир\n'), 'windows-1251'],
+    [cp1251('Привет\r\nмир\n'), 'utf-8'],
+    [bom('привет\n'), 'windows-1251'],
+    [Buffer.from([0xef, 0xbb, 0x41]), 'windows-1251'],
+    [Buffer.from('ascii\n'), 'koi8-r'],
+    [cp1251('строка'), 'no-such-charset'],
+  ];
+  for (const [data, charset] of cases) {
+    const want = await extract(data, { contentType: `text/plain; charset=${charset}`, formats: ['text'] });
+    const got = await streamedWith(file(data), { charset, fallback: null, chunkBytes: 2 });
+    assert.deepEqual(got.lines, want.lines, charset);
+    assert.equal(got.encoding, want.charset, charset);
+    if (got.encoding !== 'utf-8') assert.equal(got.note, 'Content-Type');
+  }
+  // A charset given as UTF-8 is not second-guessed by the fallback; an unknown one is.
+  let got = await streamedWith(file(cp1251('мир')), { charset: 'utf-8', fallback: FALLBACK });
+  assert.equal(got.encoding, 'utf-8');
+  got = await streamedWith(file(cp1251('мир')), { charset: 'no-such-charset', fallback: FALLBACK });
+  assert.equal(got.encoding, 'windows-1251');
+  assert.deepEqual(got.lines, ['мир']);
+  // A NUL in the probe refuses a text in a given single-byte charset.
+  await assert.rejects(streamedWith(file(Buffer.from([0x41, 0, 0x42])), { charset: 'windows-1251' }), /binary file refused/);
 });

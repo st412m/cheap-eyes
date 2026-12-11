@@ -179,14 +179,32 @@ Each size refusal names the limit it hit; nothing is ever truncated. See
 | The refusal starts with | What it limits | What to do |
 |---|---|---|
 | `file over max_scan_bytes` | A plain text file, by its size, before it is read (default 1 GiB). | Raise `max_scan_bytes`; `grep`, `time` and `#L` then narrow what goes to the model. |
+| `URL refused: <host> sent more than max_scan_bytes` | A URL served as plain text, read as a stream (default 1 GiB). | Raise `max_scan_bytes`; `grep` and `time` then narrow what goes to the model. |
 | `kept text after filters over max_job_bytes` | The lines left after `grep`, `time` and `#L`, as sent to the model (default 5 MB). | Narrow the input: a `grep` pattern, a `time` window, a `#L` range, fewer files. Or raise `max_job_bytes`. |
 | `document over max_doc_bytes (raw size, images included)` | The raw size of a PDF, Word file, presentation and the like (default 50 MB). | Raise `max_doc_bytes`, or save the text part as a smaller file. |
 | `text extracted from the document over max_file_bytes` | The text extracted from a document (default 2 MB); images do not count. | Raise `max_file_bytes`, or split the document. |
-| `file over max_file_bytes` | A UTF-16 text file or a fetched page, which are read whole (default 2 MB). | Raise `max_file_bytes`, or save the file as UTF-8 (then `max_scan_bytes` applies). |
+| `file over max_file_bytes` | UTF-16 text, which is read whole (default 2 MB). | Raise `max_file_bytes`, or save the file as UTF-8 (then `max_scan_bytes` applies). |
 
 A glob skips such files and lists them in the header with the same reason. After an
 upgrade from 0.3, a `max_file_bytes` you set no longer limits plain text files:
 `check-config` and `eyes_stats` say so in a `note:` line.
+
+## Plain text shows `�` or the wrong letters
+
+Plain text is UTF-8 unless its first 64 KiB are not valid UTF-8; then it is decoded
+with `text_charset_fallback` (default `windows-1251`), and the `eyes_run` header shows
+`charset: windows-1251 (fallback: not valid UTF-8)`. Cases:
+
+- Wrong letters with that line: the file is in another single-byte charset. Set it,
+  e.g. `cheap-eyes set text_charset_fallback koi8-r` (`iso-8859-5`, `windows-1252`, …).
+- `�` without that line: the first 64 KiB are valid UTF-8 (often plain ASCII) and the
+  bad bytes come later; the check does not look further. Convert the file to UTF-8.
+- `check-config` says `charset: fallback off (windows-1251 is not available in this
+  Node build)`: this Node has no windows-1251 decoder; use a Node build with full ICU,
+  or convert the file.
+
+For a URL, a charset in the `Content-Type` wins. See
+[charset of plain text](configuration.md#charset-of-plain-text).
 
 ## A PDF gives no text, or "no usable text layer (scanned PDF?)"
 
@@ -216,7 +234,11 @@ The message names the reason:
   (a PDF served as `application/octet-stream`, for example). Download it and pass the
   file.
 - `sent more than max_url_bytes`, `URL timed out` — raise `max_url_bytes` or
-  `url_timeout_s`.
+  `url_timeout_s`. `max_url_bytes` and the whole-fetch timeout apply to pages and
+  documents; plain text is limited by `max_scan_bytes` instead.
+- `URL stalled: no data for <n> s (url_timeout_s)` — a plain text download stopped
+  sending. A slow but steady one is not cut; raise `url_timeout_s` for a server that
+  pauses longer.
 - `URL input is off` — `url_input` is `false`.
 - `HTTP 403 from <host> (some sites require a contact in User-Agent: set url_contact)`
   — the site refuses automated fetches without a contact. Set `url_contact`, e.g.

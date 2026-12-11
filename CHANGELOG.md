@@ -29,8 +29,27 @@
   line. New setting `max_scan_bytes` (default 1 GiB; `cheap-eyes set`,
   `CHEAP_EYES_MAX_SCAN_BYTES`, the Home Assistant option `max_scan_bytes`) caps the file,
   checked by its size before it is read. A log far larger than `max_job_bytes` now
-  passes when a filter narrows it. Lines, line numbers, charset and masking are those of
-  0.3 for the same file. UTF-16 text and documents are read whole, as before.
+  passes when a filter narrows it. Lines, line numbers, masking and (with
+  `text_charset_fallback` off) charset are those of 0.3 for the same file. UTF-16 text and documents are read whole, as before.
+- **Charset fallback for plain text.** Plain text whose first 64 KiB are not valid UTF-8
+  (and that has no BOM) is decoded with the new setting `text_charset_fallback`
+  (default `windows-1251`; any WHATWG label; `off` switches it off; `cheap-eyes set`,
+  `CHEAP_EYES_TEXT_CHARSET_FALLBACK`, the Home Assistant option of the same name). In
+  0.3 such text became `�`. A text that starts as valid UTF-8 and has bad bytes later
+  stays UTF-8 with `�`. The charset used is in `check.json` and the source index
+  (`encoding`, `encoding_note`), and the `eyes_run` header shows a `charset:` line when
+  it is not UTF-8 by default. An unknown label is a settings error. See
+  [charset of plain text](docs/configuration.md#charset-of-plain-text).
+- **URLs served as plain text are streamed.** A body of type `text/plain`,
+  `text/markdown`, `text/csv`, `text/tab-separated-values`, `text/x-log`,
+  `application/json` or `application/x-ndjson` whose content is plain text goes
+  through the same line pipeline as a file: `grep`, `time` and masking while it
+  arrives, capped by `max_scan_bytes` instead of `max_url_bytes`. For it
+  `url_timeout_s` limits the wait for the headers and each gap between chunks
+  (`URL stalled: no data for N s`), not the whole download. Its charset comes from
+  `Content-Type`, otherwise from the fallback check. `text/tab-separated-values`,
+  `text/x-log` and `application/x-ndjson` are newly accepted. Pages, documents and
+  UTF-16 text keep the whole-body path (`max_url_bytes`, total timeout).
 - **Size refusals name the limit.** `file over max_scan_bytes`, `kept text after filters
   over max_job_bytes`, `document over max_doc_bytes (raw size, images included)`,
   `text extracted from the document over max_file_bytes`; each says which setting to
@@ -50,11 +69,15 @@
 ### Migration
 
 - `max_file_bytes` no longer limits plain text files: it limits the text extracted from
-  a document (and UTF-16 text and fetched pages, which are read whole). Plain text
+  a document (and UTF-16 text, which is read whole). Plain text
   files follow the new `max_scan_bytes` (1 GiB). If your settings file sets
   `max_file_bytes`, `check-config` and `eyes_stats` show a `note:` line saying so; to
   keep plain text files at your old size, set `max_scan_bytes` to the same value. The
   Home Assistant app never had a `max_file_bytes` option; it gains `max_scan_bytes`.
+- Plain text that is not valid UTF-8 is now read as windows-1251 instead of with `�`
+  (above). To keep the 0.3 reading, set `text_charset_fallback` to `off`.
+- A URL served as plain text is no longer capped by `max_url_bytes` (10 MB) but by
+  `max_scan_bytes` (1 GiB), and `url_timeout_s` no longer caps its whole download.
 - The size refusals have new wording (above); a script that matched
   `file too large`, `extracted text too large`, `document too large` or
   `job too large after filtering` needs the new texts.

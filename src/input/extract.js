@@ -1,6 +1,7 @@
-// One source → lines. A local plain text file in UTF-8 (or any single-byte text, read
-// as UTF-8 like doclines does) is read as a stream (stream.js), capped by
-// max_scan_bytes. UTF-16 text, pages and every other format go through doclines:
+// One source → lines. Plain text other than UTF-16 (a local file, or a URL served as a
+// text type) is read as a stream (stream.js), capped by max_scan_bytes; its charset is
+// UTF-8, the Content-Type charset of a URL, or text_charset_fallback when the head is
+// not valid UTF-8. UTF-16 text, pages and every other format go through doclines:
 // plain text decoded on the calling thread, other formats extracted in a worker thread
 // with a timeout; max_doc_bytes caps the raw document, max_file_bytes the extracted
 // text (for UTF-16 text and pages: the text read whole). Refusals become InputError in
@@ -157,7 +158,7 @@ export async function openSource(file, { name = file, config }) {
   if (d.format === 'text' && d.extractable && !isUtf16Head(await headOf(file, 2))) {
     if (st.size > config.max_scan_bytes) throw scanTooLarge(name, st.size, config.max_scan_bytes);
     const limit = config.max_scan_bytes;
-    const reader = new LineReader(file, { name, maxBytes: limit, tooLarge: (bytes) => scanTooLarge(name, bytes, limit) });
+    const reader = new LineReader(file, { name, maxBytes: limit, tooLarge: (bytes) => scanTooLarge(name, bytes, limit), fallback: config.text_charset_fallback ?? null });
     await reader.open();
     return { reader };
   }
@@ -171,7 +172,49 @@ export async function openSource(file, { name = file, config }) {
  */
 export async function readUrlSource(url, { name, config, deps = {}, now = Date.now() }) {
   const r = await fetchUrl(url, { config, deps });
-  const ext = path.posix.extname(new URL(r.finalUrl).pathname);
-  const meta = { url: maskedUrl(url), final_url: maskedUrl(r.finalUrl), content_type: r.contentType, fetched_at: new Date(now).toISOString() };
+  const { ext, meta } = urlMeta(url, r, now);
   return { ...(await run(r.buf, { ext, contentType: r.contentType }, { name, config })), meta };
+}
+
+function urlMeta(url, r, now) {
+  const ext = path.posix.extname(new URL(r.finalUrl).pathname);
+  return { ext, meta: { url: maskedUrl(url), final_url: maskedUrl(r.finalUrl), content_type: r.contentType, fetched_at: new Date(now).toISOString() } };
+}
+
+const SNIFF_HEAD = 8196;
+
+/** The charset label of a Content-Type, as doclines reads it. */
+export function charsetOf(contentType) {
+  return /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType ?? '')?.[1] ?? null;
+}
+
+/**
+ * Fetch one URL and open it like a file: { reader, meta } (an opened LineReader) when
+ * the body is plain text of a STREAM_TYPES type, capped by max_scan_bytes; otherwise
+ * { read } as readUrlSource gives it, capped by max_url_bytes.
+ */
+export async function openUrlSource(url, { name, config, deps = {}, now = Date.now() }) {
+  const r = await fetchUrl(url, { config, deps, stream: true });
+  const { ext, meta } = urlMeta(url, r, now);
+  if (!r.body) return { read: { ...(await run(r.buf, { ext, contentType: r.contentType }, { name, config })), meta } };
+  const body = r.body;
+  let buf;
+  try {
+    const head = await body.peek(SNIFF_HEAD);
+    const d = await detect(head, { name, ext, contentType: r.contentType, formats: ALLOWED, maxDocBytes: config.max_doc_bytes });
+    if (d.refusal?.code === 'binary') throw new InputError(`binary file refused: ${name}`);
+    if (d.format === 'text' && d.extractable && !isUtf16Head(head)) {
+      body.limit('scan');
+      const reader = new LineReader(body, { name, charset: charsetOf(r.contentType), fallback: config.text_charset_fallback ?? null });
+      await reader.open();
+      return { reader, meta };
+    }
+    body.limit('url');
+    buf = await body.readAll();
+  } catch (e) {
+    await body.close();
+    throw e;
+  }
+  await body.close();
+  return { read: { ...(await run(buf, { ext, contentType: r.contentType }, { name, config })), meta } };
 }

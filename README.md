@@ -268,8 +268,9 @@ stops calls before they would go over. More:
 - **Size caps.** A plain text file is read as a stream up to 1 GiB (`max_scan_bytes`),
   with `grep`, `time` and `#L` applied while reading; what goes to the model is capped
   at 5 MB after filtering (`max_job_bytes`) and 200 files. A document over 50 MB raw
-  (`max_doc_bytes`), its extracted text over 2 MB (`max_file_bytes`) and a URL over
-  10 MB are refused likewise, never truncated. See
+  (`max_doc_bytes`), its extracted text over 2 MB (`max_file_bytes`) and a page or
+  document URL over 10 MB are refused likewise, never truncated; a URL served as plain
+  text is streamed like a file. See
   [file size limits](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#file-size-limits).
 - **No reduce pass for `draft`.** With several chunks, each chunk's notes come back
   under their own header.

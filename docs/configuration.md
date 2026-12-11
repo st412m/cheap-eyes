@@ -114,7 +114,8 @@ gets the tool list, and every call answers with the error and what to fix.
 | `max_context` | live | Optional cap on the context used for chunking. |
 | `allow_raw_model_ids` | `false` | Let `eyes_run.model` take a raw OpenRouter id instead of an alias. |
 | `daily_budget_usd` | `1.0` | Local cap per UTC day; `null` switches it off explicitly. |
-| `max_scan_bytes` | 1 GiB | Local plain text files without a UTF-16 BOM: the largest file the server reads. Over it the file is refused by its size, before it is read. See [file size limits](#file-size-limits). |
+| `max_scan_bytes` | 1 GiB | Plain text without a UTF-16 BOM, local files and URLs served as text: the largest the server reads. A file over it is refused by its size before it is read, a URL when its body crosses it. See [file size limits](#file-size-limits). |
+| `text_charset_fallback` | `windows-1251` | Plain text whose first 64 KiB are not valid UTF-8 is decoded in this charset. Any WHATWG encoding label (`koi8-r`, `iso-8859-5`, `windows-1252`, …); `null`, `""` or `"off"` switch it off. See [charset of plain text](#charset-of-plain-text). |
 | `max_file_bytes` | 2 MB | The text extracted from a document, attachments included; for UTF-16 text files and fetched pages, which are read whole, the file. |
 | `max_doc_bytes` | 50 MB | Raw size of a document (every format but plain text) before extraction, images included; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
 | `extract_timeout_s` | `60` | One extraction; it runs in a worker thread and is stopped after this. |
@@ -124,8 +125,8 @@ gets the tool list, and every call answers with the error and what to fix.
 | `timeout_s` | `180` | Per model call. |
 | `url_input` | `true` | Allow `http(s)` URLs in `eyes_run.files`; `false` refuses them. |
 | `url_contact` | empty | Optional, leave empty. Only for sites that refuse automated fetches without a contact (HTTP 403). The value is sent to every site the server fetches; it does not need to be a real address, e.g. `cheap-eyes@example.com`. 1–100 printable ASCII characters without `(`, `)` or `;`. Anything else is a settings error. It is shown by `check-config` and never goes into the usage log or a result. |
-| `url_timeout_s` | `30` | One URL fetch, redirects included. |
-| `max_url_bytes` | 10 MB | One fetched URL, counted while streaming; over it the URL is refused. |
+| `url_timeout_s` | `30` | A URL read whole: the whole fetch, redirects included. A URL served as plain text: until the response headers, then each gap between chunks (a long but steady download is not cut). |
+| `max_url_bytes` | 10 MB | One fetched URL read whole (pages, documents), counted while streaming; over it the URL is refused. URLs served as plain text follow `max_scan_bytes`. |
 | `mask.extra_patterns` | `[]` | Your own regexes, masked as `[token]`. |
 | `hook.max_bytes` | `30720` | Threshold for the [hook](hook.md). |
 | `time.default_tz` | `UTC` | How to read log timestamps that carry no offset. |
@@ -158,10 +159,13 @@ as `provider.max_price`; see [models](models.md#price-cap).
 
 Four limits, each refused with its own message (never truncated):
 
-- `max_scan_bytes` (1 GiB): a local plain text file (logs, notes, CSV, JSON) without a
-  UTF-16 BOM; it is decoded as UTF-8, as before. The server reads it as a stream, line by line, and applies `grep`, `time` and a `#L` range while
-  reading: only the kept lines are held, and a range stops the reading after its last
-  line. Refusal: `file over max_scan_bytes`.
+- `max_scan_bytes` (1 GiB): plain text (logs, notes, CSV, JSON) without a UTF-16 BOM: a
+  local file, or a URL served as one of the text types listed in
+  [tools](tools.md#urls). The server reads it as a stream, line by line, and applies
+  `grep`, `time` and a `#L` range while reading: only the kept lines are held, and a
+  range stops the reading after its last line. Refusal: `file over max_scan_bytes`;
+  for a URL `URL refused: <host> sent more than max_scan_bytes`, as soon as the body
+  crosses it (at once when its Content-Length does).
 - `max_job_bytes` (5 MB): the kept lines of the whole job, as sent to the model. A file
   far larger than this passes when a filter narrows it. Refusal: `kept text after
   filters over max_job_bytes`; reading stops as soon as the kept lines alone pass it.
@@ -171,6 +175,9 @@ Four limits, each refused with its own message (never truncated):
   images with little text passes. Refusal: `text extracted from the document over
   max_file_bytes`. UTF-16 text files and pages fetched by URL are still read whole
   and limited by it (`file over max_file_bytes`).
+
+A URL read whole (a page, a document, UTF-16 text) is also capped by `max_url_bytes`
+(10 MB) as it arrives; a URL served as plain text is not.
 
 To raise one: `cheap-eyes set max_scan_bytes 4294967296`, the same key in the settings
 file, `CHEAP_EYES_MAX_SCAN_BYTES` for `max_scan_bytes`, or the option
@@ -182,6 +189,37 @@ UTF-16 text and pages); plain text files follow `max_scan_bytes`. `check-config`
 `eyes_stats` say so in a `note:` line while the value is set. To keep plain text
 files at your old size, set `max_scan_bytes` to the same number.
 
+### Charset of plain text
+
+Plain text read as a stream (local files and URLs served as text) is decoded so:
+
+1. A URL whose Content-Type names a charset this Node can decode is decoded in it,
+   unless the body starts with a BOM.
+2. A UTF-8 BOM means UTF-8. A UTF-16 BOM sends the file to the whole-file reader.
+3. Otherwise the first 64 KiB are checked: valid UTF-8 (a character cut at the 64 KiB
+   boundary does not count) means UTF-8; anything else means the whole text is decoded
+   with `text_charset_fallback` (default `windows-1251`).
+
+The limit of the check: a text whose first 64 KiB are valid UTF-8 and that has invalid
+bytes later stays UTF-8, and those bytes become `�` (U+FFFD), as in 0.3. A single-byte
+charset cannot be told from another by its bytes: the fallback is one fixed charset,
+not a guess. With it off (`"off"`), such text is read as UTF-8 with `�`, as in 0.3.
+
+The charset used is the `encoding` of the file in `check.json` and in the source index;
+when it is not UTF-8 by default, `encoding_note` says why (`fallback: not valid UTF-8`,
+`Content-Type`) and the `eyes_run` header shows a line such as
+`charset: windows-1251 (fallback: not valid UTF-8)`. Quote checks compare against the
+decoded text. `check-config` shows the setting on its `charset:` line. A Node build that
+cannot decode windows-1251 starts with the fallback off by default and `check-config`
+says so; a charset named in the settings that this Node cannot decode is a settings
+error.
+
+Documents (PDF, Word, HTML and the rest) are not affected.
+
+To change it: `cheap-eyes set text_charset_fallback koi8-r` (or `off`), the same key in
+the settings file, `CHEAP_EYES_TEXT_CHARSET_FALLBACK`, or the option
+`text_charset_fallback` of the Home Assistant app (empty = off).
+
 ## Environment variables
 
 | Variable | |
@@ -190,6 +228,7 @@ files at your old size, set `max_scan_bytes` to the same number.
 | `CHEAP_EYES_READ_ROOTS` | `read_roots`: absolute paths joined by `;` on Windows, `:` elsewhere. |
 | `CHEAP_EYES_DAILY_BUDGET_USD` | `daily_budget_usd`: a positive number, or `off`. |
 | `CHEAP_EYES_MAX_SCAN_BYTES` | `max_scan_bytes`: a positive whole number of bytes. |
+| `CHEAP_EYES_TEXT_CHARSET_FALLBACK` | `text_charset_fallback`: a WHATWG encoding label, or `off`. |
 | `CHEAP_EYES_CONFIG` | Path of the settings file; wins over the other locations. |
 | `CHEAP_EYES_STATE_DIR` | The state directory; wins over `state_dir` and the default. |
 | `CHEAP_EYES_HTTP_TOKEN` | The token for [HTTP mode](installation.md#http-mode); wins over the saved one. |

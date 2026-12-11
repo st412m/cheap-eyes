@@ -2,6 +2,7 @@
 // (loopback allowed, any port) only inside the tests that need to reach them.
 // Fake keys only. scan-secrets:allow-file
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -10,13 +11,13 @@ import { after, beforeEach, test } from 'node:test';
 import { Ledger } from '../src/budget.js';
 import { checkConfig } from '../src/check-config.js';
 import { parseConfig } from '../src/config.js';
-import { readUrlSource } from '../src/input/extract.js';
+import { openUrlSource, readUrlSource } from '../src/input/extract.js';
 import { expandFiles } from '../src/input/files.js';
-import { ALLOWED_TYPES, CONTACT_HINT, fetchUrl, guardedLookup, isBlockedAddress, maskedUrl, proxyFor, urlName, USER_AGENT, userAgent } from '../src/input/url.js';
+import { ALLOWED_TYPES, CONTACT_HINT, STREAM_TYPES, fetchUrl, guardedLookup, isBlockedAddress, maskedUrl, proxyFor, urlName, USER_AGENT, userAgent } from '../src/input/url.js';
 import { clearCatalogCache } from '../src/openrouter.js';
 import { eyesResult } from '../src/result-tool.js';
 import { pruneResults, readCheck } from '../src/results.js';
-import { eyesRun } from '../src/run.js';
+import { eyesRun, prepareInput } from '../src/run.js';
 import { VERSION } from '../src/version.js';
 import { nodeHasEnvProxy, tmpDir } from './helpers.js';
 
@@ -279,6 +280,185 @@ test('size cap while streaming (chunked, declared, compressed); HTTP errors; tim
   await refused(fetchUrl(`${base}/hang`, { config: { ...CONFIG, url_timeout_s: 1 }, deps: reach }), /URL timed out after 1 s \(url_timeout_s\): site\.test/);
 });
 
+// ---- plain text bodies read as a stream ----
+
+const STREAMED = { ...CONFIG, max_url_bytes: 64 * 1024, max_scan_bytes: 4 * 1024 * 1024, text_charset_fallback: 'windows-1251' };
+
+async function readAllLines(reader) {
+  const lines = [];
+  try {
+    for (let l = await reader.next(); l !== null; l = await reader.next()) lines.push(l);
+  } finally {
+    await reader.close();
+  }
+  return lines;
+}
+
+// Writes `parts` one by one, `gapMs` apart.
+function drip(res, parts, gapMs) {
+  let i = 0;
+  const tick = () => {
+    if (res.destroyed) return;
+    if (i >= parts.length) return res.end();
+    res.write(parts[i++]);
+    setTimeout(tick, gapMs);
+  };
+  tick();
+}
+
+const BIG_LOG = Array.from({ length: 12000 }, (_, i) => `2026-09-26 10:${String(Math.floor(i / 200) % 60).padStart(2, '0')}:00 ${i % 1000 === 7 ? 'ERROR' : 'INFO'} request ${i} token=ghp_abcdefghijklmnopqrstuvwxyz0123`).join('\n') + '\n';
+
+test('streamed: the plain text types; the rest is read whole', () => {
+  assert.deepEqual([...STREAM_TYPES].sort(), ['application/json', 'application/x-ndjson', 'text/csv', 'text/markdown', 'text/plain', 'text/tab-separated-values', 'text/x-log']);
+  for (const t of STREAM_TYPES) assert.ok(ALLOWED_TYPES.has(t), t);
+});
+
+test('streamed: a text/plain body over max_url_bytes is read with grep; the copy holds the kept lines, masked', async () => {
+  const s = await server((req, res) => {
+    const gz = req.url === '/big.log.gz';
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...(gz ? { 'content-encoding': 'gzip' } : {}) });
+    if (gz) return res.end(zlib.gzipSync(BIG_LOG));
+    const b = Buffer.from(BIG_LOG);
+    drip(res, Array.from({ length: Math.ceil(b.length / 65536) }, (_, i) => b.subarray(i * 65536, (i + 1) * 65536)), 1);
+  });
+  assert.ok(Buffer.byteLength(BIG_LOG) > 10 * STREAMED.max_url_bytes);
+  const d = tmpDir();
+  const config = parseConfig({ read_roots: [d], max_url_bytes: STREAMED.max_url_bytes, url_timeout_s: 10 });
+  for (const p of ['/big.log', '/big.log.gz']) {
+    const url = `http://site.test:${s.port}${p}`;
+    const input = await prepareInput({ mode: 'extract', task: 't', files: [url], grep: { pattern: 'ERROR', context: 1 } }, { config, urlDeps: reach });
+    const f = input.files[0];
+    assert.equal(f.format, 'text');
+    assert.equal(f.lines_total, 12000);
+    assert.equal(f.matches, 12);
+    assert.equal(f.lines_sent, 36);
+    assert.equal(f.bytes, Buffer.byteLength(BIG_LOG));
+    assert.equal(f.encoding, 'utf-8');
+    assert.equal(f.encoding_note, undefined);
+    const copy = input.sourceCopies[0];
+    assert.equal(copy.kind, 'url');
+    assert.equal(copy.numbered.length, 36);
+    assert.equal(copy.linesTotal, 12000);
+    assert.equal(copy.numbered[1][1], '2026-09-26 10:00:00 ERROR request 7 token=[token]');
+    assert.ok(!JSON.stringify(copy.numbered).includes('ghp_abcdefghijklmnopqrstuvwxyz0123'));
+    assert.equal(copy.sha256, crypto.createHash('sha256').update(BIG_LOG).digest('hex'));
+    // Read whole (fetchUrl without stream), the same body is over max_url_bytes.
+    await refused(fetchUrl(url, { config: STREAMED, deps: reach }), /^URL refused: site\.test sent more than max_url_bytes 65536$/);
+  }
+});
+
+test('streamed: a body over max_scan_bytes is refused when it crosses the limit, or at once by its Content-Length', async () => {
+  let sent = 0;
+  const s = await server((req, res) => {
+    const chunk = Buffer.alloc(16 * 1024, 0x61);
+    chunk[chunk.length - 1] = 0x0a;
+    if (req.url === '/declared') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(10 * 1024 * 1024) });
+      return res.write(chunk);
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    const parts = Array.from({ length: 64 }, () => chunk);
+    let i = 0;
+    const tick = () => {
+      if (res.destroyed || i >= parts.length) return res.end();
+      sent += parts[i++].length;
+      res.write(parts[i - 1]);
+      setTimeout(tick, 1);
+    };
+    tick();
+  });
+  const config = { ...STREAMED, max_scan_bytes: 100 * 1024 };
+  const msg = /^URL refused: site\.test sent more than max_scan_bytes 102400 \(plain text is streamed\); to read it, raise max_scan_bytes \(grep and time then narrow what goes to the model\)$/;
+  await assert.rejects(
+    (async () => readAllLines((await openUrlSource(`http://site.test:${s.port}/endless`, { name: 'e', config, deps: reach })).reader))(),
+    (e) => {
+      assert.equal(e.name, 'InputError');
+      assert.match(e.message, msg);
+      assert.equal(e.reason, 'response over max_scan_bytes');
+      return true;
+    },
+  );
+  assert.ok(sent < 1024 * 1024, `the server sent ${sent} bytes`);
+  await refused(openUrlSource(`http://site.test:${s.port}/declared`, { name: 'd', config, deps: reach }), msg);
+});
+
+test('streamed: charset from Content-Type; without one, the text_charset_fallback detection', async () => {
+  const cp = Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x0d, 0x0a, 0xec, 0xe8, 0xf0, 0x0a]); // "Привет\r\nмир\n"
+  const s = await server((req, res) => {
+    const types = { '/cp': 'text/plain; charset=windows-1251', '/csv': 'text/csv; charset="cp1251"', '/none': 'text/plain', '/utf8': 'text/plain; charset=utf-8' };
+    res.writeHead(200, { 'content-type': types[req.url] });
+    res.end(cp);
+  });
+  const cases = [
+    ['/cp', 'windows-1251', 'Content-Type', ['Привет', 'мир']],
+    ['/csv', 'windows-1251', 'Content-Type', ['Привет', 'мир']],
+    ['/none', 'windows-1251', 'fallback: not valid UTF-8', ['Привет', 'мир']],
+    ['/utf8', 'utf-8', null, ['\ufffd'.repeat(6), '\ufffd'.repeat(3)]],
+  ];
+  for (const [p, encoding, note, lines] of cases) {
+    const { reader } = await openUrlSource(`http://site.test:${s.port}${p}`, { name: 'n', config: STREAMED, deps: reach });
+    assert.equal(reader.encoding, encoding, p);
+    assert.equal(reader.encodingNote, note, p);
+    assert.deepEqual(await readAllLines(reader), lines, p);
+  }
+  const off = await openUrlSource(`http://site.test:${s.port}/none`, { name: 'n', config: { ...STREAMED, text_charset_fallback: null }, deps: reach });
+  assert.equal(off.reader.encoding, 'utf-8');
+  await off.reader.close();
+  // The header and files[] name the charset used.
+  const d = tmpDir();
+  const config = parseConfig({ read_roots: [d] });
+  const input = await prepareInput({ mode: 'extract', task: 't', files: [`http://site.test:${s.port}/cp`] }, { config, urlDeps: reach });
+  assert.equal(input.files[0].encoding, 'windows-1251');
+  assert.equal(input.files[0].encoding_note, 'Content-Type');
+  assert.equal(input.sourceCopies[0].encodingNote, 'Content-Type');
+});
+
+test('streamed: HTML or a PDF served as text/plain is read whole under max_url_bytes; UTF-16 too', async () => {
+  const pdf = fs.readFileSync(path.join(FX, 'text.pdf'));
+  const s = await server((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    if (req.url === '/page') return res.end('<!doctype html><title>T</title><p>para</p>');
+    if (req.url === '/big-page') return res.end(`<!doctype html><p>${'x'.repeat(100 * 1024)}</p>`);
+    if (req.url === '/u16') return res.end(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('a\r\nб\r\n', 'utf16le')]));
+    res.end(pdf);
+  });
+  const base = `http://site.test:${s.port}`;
+  const html = await openUrlSource(`${base}/page`, { name: 'p', config: STREAMED, deps: reach });
+  assert.equal(html.read.format, 'html');
+  assert.deepEqual(html.read.lines, ['T', 'para']);
+  assert.equal(html.read.meta.content_type, 'text/plain');
+  assert.equal((await openUrlSource(`${base}/doc`, { name: 'd', config: STREAMED, deps: reach })).read.format, 'pdf');
+  const u16 = await openUrlSource(`${base}/u16`, { name: 'u', config: STREAMED, deps: reach });
+  assert.deepEqual([u16.read.lines, u16.read.encoding], [['a', 'б'], 'utf-16le']);
+  await refused(openUrlSource(`${base}/big-page`, { name: 'b', config: STREAMED, deps: reach }), /^URL refused: site\.test sent more than max_url_bytes 65536$/);
+});
+
+test('streamed: url_timeout_s caps the wait for headers and each gap between chunks, not a steady download', async () => {
+  const line = Buffer.from(`${'s'.repeat(99)}\n`);
+  const s = await server((req, res) => {
+    if (req.url === '/no-headers') return; // never answers
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    if (req.url === '/steady') return drip(res, Array.from({ length: 12 }, () => line), 250);
+    res.write(line); // /stalled: one line, then nothing
+  });
+  const config = { ...STREAMED, url_timeout_s: 1 };
+  const base = `http://site.test:${s.port}`;
+  const t0 = Date.now();
+  const { reader } = await openUrlSource(`${base}/steady`, { name: 's', config, deps: reach });
+  assert.equal((await readAllLines(reader)).length, 12);
+  assert.ok(Date.now() - t0 > 2000, 'longer than url_timeout_s in all');
+  await assert.rejects(
+    (async () => readAllLines((await openUrlSource(`${base}/stalled`, { name: 'x', config, deps: reach })).reader))(),
+    (e) => {
+      assert.equal(e.name, 'InputError');
+      assert.equal(e.message, 'URL stalled: no data for 1 s (url_timeout_s): site.test');
+      assert.equal(e.reason, 'URL stalled');
+      return true;
+    },
+  );
+  await refused(openUrlSource(`${base}/no-headers`, { name: 'h', config, deps: reach }), /^URL timed out after 1 s \(url_timeout_s\): site\.test$/);
+});
+
 // ---- DNS rebinding and the proxy path ----
 
 test('DNS rebinding: public at the check, 127.0.0.1 at connect → refused; the loopback server is never reached', async () => {
@@ -367,7 +547,7 @@ test('end to end: a URL job keeps a masked source copy, eyes_result pages it; us
   assert.equal(index.length, 1, 'plain local text gets no copy outside schema jobs');
   assert.deepEqual(
     { ...index[0], sha256: undefined, fetched_at: undefined },
-    { n: 1, name, kind: 'url', url: `http://site.test:${s.port}/r/report.html?session=***`, final_url: `http://site.test:${s.port}/r/report.html?session=***`, content_type: 'text/html; charset=utf-8', format: 'html', bytes: index[0].bytes, sha256: undefined, fetched_at: undefined, pages: null, lines: 5 },
+    { n: 1, name, kind: 'url', url: `http://site.test:${s.port}/r/report.html?session=***`, final_url: `http://site.test:${s.port}/r/report.html?session=***`, content_type: 'text/html; charset=utf-8', format: 'html', encoding: 'utf-8', bytes: index[0].bytes, sha256: undefined, fetched_at: undefined, pages: null, lines: 5 },
   );
   const copy = fs.readFileSync(path.join(dir, '1.txt'), 'utf8');
   assert.ok(copy.startsWith('L1| Report\nL2| alpha one\n'));
@@ -488,7 +668,7 @@ test('url_contact: printed by check-config, never in the usage log or the result
   const out = await checkConfig({ env, cwd: d, homedir: d });
   // The other url fields are defaults and labelled so.
   assert.ok(
-    out.text.split('\n').includes(`url input:      on, timeout 30 s, max 10485760 B per URL; contact ${contact}  (url_input: default, url_timeout_s: default, max_url_bytes: default)`),
+    out.text.split('\n').includes(`url input:      on, timeout 30 s, max 10485760 B per URL (plain text: streamed up to max_scan_bytes, timeout per gap); contact ${contact}  (url_input: default, url_timeout_s: default, max_url_bytes: default)`),
     out.text,
   );
   fs.writeFileSync(cfg, JSON.stringify({ read_roots: [d] }));

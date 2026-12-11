@@ -264,3 +264,17 @@ test('mask counts cover only the lines actually sent', async () => {
   const r = await eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true, grep: { pattern: '^x$', context: 0 } }, s.ctx);
   assert.deepEqual(r.job.masks, {});
 });
+
+test('dry_run header: a charset line for text not read as UTF-8, named per file when there are several', async () => {
+  const s = setup();
+  const old = write(path.join(s.roots[0], 'old.log'), Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x0a])); // "Привет\n" in windows-1251
+  const now = write(path.join(s.roots[0], 'new.log'), 'привет\n');
+  const one = await eyesRun({ task: 't', mode: 'extract', files: [old], dry_run: true }, s.ctx);
+  assert.ok(one.header.split('\n').includes('charset: windows-1251 (fallback: not valid UTF-8)'), one.header);
+  const two = await eyesRun({ task: 't', mode: 'extract', files: [old, now], dry_run: true }, s.ctx);
+  const lines = two.header.split('\n').filter((l) => l.startsWith('charset:'));
+  assert.equal(lines.length, 1, two.header);
+  assert.match(lines[0], /^charset: .*old\.log: windows-1251 \(fallback: not valid UTF-8\)$/);
+  const utf8 = await eyesRun({ task: 't', mode: 'extract', files: [now], dry_run: true }, s.ctx);
+  assert.ok(!utf8.header.includes('charset:'), utf8.header);
+});
