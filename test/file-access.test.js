@@ -154,7 +154,9 @@ test('real access list (Windows): the stored key and the token are this user and
   const plain = fileAccess(tokenPath(stateDir));
   assert.equal(plain.ok, false);
   assert.match(plain.text, /^NOT protected: it inherits its folder's access list/);
-  assert.match(plain.fix, /^icacls ".*token" \/inheritance:r \/grant:r "\*S-1-5-21-[\d-]+:F" "\*S-1-5-18:F"$/);
+  // Where new files get an entry of their own (Administrators on GitHub's runners), the
+  // fix also removes it.
+  assert.match(plain.fix, /^icacls ".*token" \/inheritance:r(?: \/remove:g(?: "\*[^"]+")+)? \/grant:r "\*S-1-5-21-[\d-]+:F" "\*S-1-5-18:F"$/);
   const cfg = await checkConfig({ env: isolatedEnv(d, { CHEAP_EYES_STATE_DIR: stateDir }), cwd: d, homedir: d });
   assert.match(cfg.text, /^key file: {7}this user and SYSTEM only \(inheritance off\)$/m);
   assert.match(cfg.text, /^token file: {5}NOT protected: it inherits its folder's access list.*; to fix: icacls ".*token" \/inheritance:r /m);
@@ -169,7 +171,8 @@ test('real access list (Windows): a file with an entry of its own for another ac
   assert.equal(g.status, 0, g.stderr);
   const before = fileAccess(f);
   assert.equal(before.ok, false);
-  assert.match(before.fix, /^icacls ".*openrouter-key" \/inheritance:r \/remove:g "\*BU" \/grant:r "\*S-1-5-21-[\d-]+:F" "\*S-1-5-18:F"$/);
+  // BU among the accounts removed; the runner's new files also have one for BA.
+  assert.match(before.fix, /^icacls ".*openrouter-key" \/inheritance:r \/remove:g(?: "\*[^"]+")* "\*BU"(?: "\*[^"]+")* \/grant:r "\*S-1-5-21-[\d-]+:F" "\*S-1-5-18:F"$/);
   assert.deepEqual(restrictToOwner(f), { ok: true });
   assert.deepEqual(fileAccess(f), { ok: true, text: 'this user and SYSTEM only (inheritance off)', fix: null });
 });
