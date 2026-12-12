@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.0 — 2026-12-12
+
+- **Large logs.** Plain text files (logs, notes, CSV) are read line by line, and `grep`,
+  `time` and line ranges are applied while reading, so a log of hundreds of megabytes
+  works when a filter narrows it. New option `max_scan_bytes`: the largest plain text
+  file the app reads (default 1 GiB). Web pages served as plain text are read the same
+  way.
+- **Cyrillic text that is not UTF-8.** New option `text_charset_fallback` (default
+  `windows-1251`): plain text that is not valid UTF-8 is read in this charset instead of
+  turning into `�`. Clear the option to switch it off.
+- **Ask before an expensive job.** New option `confirm_over_usd` (default 0.25): a job
+  whose expected cost is above it is refused before anything is spent, with the
+  estimate, until the agent repeats it with `confirm: true`, so it asks you first. Clear
+  the option to switch it off. `dry_run` shows the estimate.
+- **Repeated lines folded.** The agent can pass `collapse: true` to send a run of
+  near-identical log lines once, with a count.
+- **Clear refusals.** A file that is too large names the limit and suggests a filter. A
+  path from your computer (not on Home Assistant) gets an answer that the file is
+  probably on your machine and how to install cheap-eyes locally next to your client;
+  both can be connected at once, and the agent is told that this app reads files on the
+  server only.
+- **Requests over 1 MB get a proper 413 answer** instead of a dropped connection (seen
+  with clients on Windows).
+- The log has one line for each error answer (status 400 or above, except 404): method,
+  status and reason, never the token or the request.
+- With no price cap set, `eyes_stats` and each result say so and how to set it.
+- Privacy policy linked from the documentation.
+- MCP SDK 2.5.0.
+
+**Update from 0.3:** your options, token and models stay as they are; the three new
+options appear with their defaults. Plain text files are now limited by
+`max_scan_bytes` (1 GiB) instead of 2 MB. Text that is not valid UTF-8 is now read as
+windows-1251; clear `text_charset_fallback` to keep the old reading. A job expected to
+cost over $0.25 now asks for confirmation.
+
 ## 0.3.0 — 2026-11-15
 
 - **No token to make by hand.** With `http_token` empty, the app generates a token on

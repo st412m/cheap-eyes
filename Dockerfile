@@ -1,9 +1,9 @@
 # cheap-eyes over Streamable HTTP. Published as ghcr.io/st412m/cheap-eyes by
 # .github/workflows/image.yml on a version tag; to build it yourself:
-#   docker build -t cheap-eyes:0.3.0 .
+#   docker build -t cheap-eyes:0.4.0 .
 # The server comes from npm, pinned below. To build from an `npm pack` tarball placed
 # next to this file instead (before a release, or a local change):
-#   docker build --build-arg CHEAP_EYES_TARBALL=cheap-eyes-0.3.0.tgz -t cheap-eyes:0.3.0 .
+#   docker build --build-arg CHEAP_EYES_TARBALL=cheap-eyes-0.4.0.tgz -t cheap-eyes:0.4.0 .
 FROM node:22.23.3-alpine3.24
 
 # A tarball in the build context, by file name; empty = cheap-eyes from npm.
@@ -15,7 +15,7 @@ ARG CHEAP_EYES_TARBALL=
 # build fails when anything is still in it. `check-config` runs offline at build time,
 # or the build fails.
 RUN --mount=type=bind,target=/ctx \
-    SRC=cheap-eyes@0.3.0 \
+    SRC=cheap-eyes@0.4.0 \
     && if [ -n "$CHEAP_EYES_TARBALL" ]; then SRC="/ctx/$CHEAP_EYES_TARBALL"; fi \
     && mkdir -p /opt/cheap-eyes \
     && cd /opt/cheap-eyes \
