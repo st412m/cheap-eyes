@@ -48,9 +48,16 @@ export function setupHandlers(message) {
 // the SDK before validation (GHSA-46jr-4wx8-v453); far above any real call.
 export const MAX_TOOL_INPUT_ELEMENTS = 2000;
 
-// `ctx` carries the loaded config and resolved dirs.
+// Where the files are read, for the client's agent: a client may have a remote and a
+// local cheap-eyes at once (cheap-eyes and cheap-eyes-local).
+export function serverInstructions({ remote = false } = {}) {
+  if (remote) return 'cheap-eyes over HTTP: reads files on the server only, not on the client\'s machine. Paths name files on the server; a local cheap-eyes, if the client has one, reads the files on the client\'s computer.';
+  return 'cheap-eyes over stdio: reads files on this computer, the one the client runs on. Paths name files here.';
+}
+
+// `ctx` carries the loaded config and resolved dirs; `ctx.remote` marks the HTTP server.
 export function createServer(ctx, handlers = DEFAULT_HANDLERS) {
-  const server = new McpServer({ name: 'cheap-eyes', version: VERSION }, { capabilities: { tools: {} }, maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS });
+  const server = new McpServer({ name: 'cheap-eyes', version: VERSION }, { capabilities: { tools: {} }, maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS, instructions: serverInstructions({ remote: !!ctx?.remote }) });
   for (const [name, def] of Object.entries(TOOL_DEFS)) {
     const handler = guarded(name, handlers[name] ?? notImplemented(name));
     server.registerTool(name, def, (args, extra) => handler(args, extra, ctx));

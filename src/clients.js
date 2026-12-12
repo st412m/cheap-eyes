@@ -24,6 +24,9 @@ import { findSettingsFile, readSettingsFile, resolveStateDir } from './config.js
 import { KEY_FILE, KEYS_PAGE } from './signin.js';
 
 export const NAME = 'cheap-eyes';
+// The name of the local install in a client whose cheap-eyes entry is a remote server.
+export const LOCAL_NAME = 'cheap-eyes-local';
+const NAMES = [NAME, LOCAL_NAME];
 export const BACKUP_SUFFIX = '.cheap-eyes.bak';
 export const RECORD_FILE = 'install.json';
 const EXTENSION_ID_RE = /(^|\.)st412m\.cheap-eyes$/i;
@@ -213,7 +216,8 @@ function tomlHeaders(lines) {
   return out;
 }
 
-const isOurPath = (p, n) => Array.isArray(p) && p.length >= n && p[0] === 'mcp_servers' && p[1] === NAME;
+const isOurPath = (p, n, name) => Array.isArray(p) && p.length >= n && p[0] === 'mcp_servers' && p[1] === name;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // One TOML value from `s` at `i`: strings, arrays and inline tables of them. Returns
 // { value, end } or null.
@@ -336,32 +340,34 @@ function joinLines({ lines, eol }) {
 }
 
 /**
- * The cheap-eyes entry of a Codex config.toml. Returns { kind: 'none' } when there is
+ * The entry `name` (default cheap-eyes) of a Codex config.toml. Returns { kind: 'none' } when there is
  * none, { kind: 'other', why } when it is written in a form this module does not edit
  * (dotted keys, an inline table, a sub-table without its table), or
  * { kind: 'table', entry: { command, args, env, url }, range, subs }.
  */
-export function tomlEntry(text) {
+export function tomlEntry(text, name = NAME) {
   const { lines } = splitLines(text);
   const headers = tomlHeaders(lines);
   const ends = headers.map((h, k) => (k + 1 < headers.length ? headers[k + 1].line : lines.length));
   const firstHeader = headers.length ? headers[0].line : lines.length;
-  const mentions = (l) => /(^|[.\s"'{,])cheap-eyes(["']?\s*[.=])/.test(l);
+  const key = `["']?${escapeRe(name)}["']?\\s*[.=]`;
+  const mentions = new RegExp(`(^|[.\\s{,])${key}`);
+  const startsWith = new RegExp(`^\\s*${key}`);
   for (let k = 0; k < firstHeader; k++) {
-    if (/^\s*["']?mcp_servers["']?\s*[.=]/.test(lines[k]) && lines[k].includes(NAME)) return { kind: 'other', why: 'it is set with dotted keys or an inline table at the top of the file' };
+    if (/^\s*["']?mcp_servers["']?\s*[.=]/.test(lines[k]) && mentions.test(lines[k])) return { kind: 'other', why: 'it is set with dotted keys or an inline table at the top of the file' };
   }
   const main = [];
   const subs = [];
   headers.forEach((h, k) => {
     if (!h.path) return;
     if (h.path.length === 1 && h.path[0] === 'mcp_servers' && !h.array) {
-      for (let j = h.line + 1; j < ends[k]; j++) if (mentions(lines[j]) && /^\s*["']?cheap-eyes/.test(lines[j])) main.push({ other: true });
+      for (let j = h.line + 1; j < ends[k]; j++) if (startsWith.test(lines[j])) main.push({ other: true });
     }
-    if (isOurPath(h.path, 2)) (h.path.length === 2 && !h.array ? main : subs).push({ header: h.line, end: ends[k], path: h.path });
+    if (isOurPath(h.path, 2, name)) (h.path.length === 2 && !h.array ? main : subs).push({ header: h.line, end: ends[k], path: h.path });
   });
   if (main.some((m) => m.other)) return { kind: 'other', why: 'it is set with dotted keys or an inline table under [mcp_servers]' };
-  if (main.length > 1) return { kind: 'other', why: 'the table [mcp_servers.cheap-eyes] is there more than once' };
-  if (!main.length) return subs.length ? { kind: 'other', why: 'it has sub-tables but no [mcp_servers.cheap-eyes] table' } : { kind: 'none' };
+  if (main.length > 1) return { kind: 'other', why: `the table [mcp_servers.${name}] is there more than once` };
+  if (!main.length) return subs.length ? { kind: 'other', why: `it has sub-tables but no [mcp_servers.${name}] table` } : { kind: 'none' };
   const [m] = main;
   const statements = tomlStatements(lines.slice(m.header + 1, m.end));
   if (!statements) return { kind: 'other', why: 'a line of its table could not be read' };
@@ -388,17 +394,17 @@ export function tomlString(s) {
   return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}"`;
 }
 
-// The text with [mcp_servers.cheap-eyes] set to `command` / `args`; other keys of the
+// The text with [mcp_servers.<name>] set to `command` / `args`; other keys of the
 // table and its sub-tables stay as they are.
-export function tomlSetEntry(text, command, args) {
-  const found = tomlEntry(text);
+export function tomlSetEntry(text, command, args, name = NAME) {
+  const found = tomlEntry(text, name);
   if (found.kind === 'other') throw new Error(found.why);
   const doc = splitLines(text);
   const own = [`command = ${tomlString(command)}`, `args = [${args.map(tomlString).join(', ')}]`];
   if (found.kind === 'none') {
     const lines = [...doc.lines];
     if (lines.length && lines[lines.length - 1].trim() !== '') lines.push('');
-    lines.push(`[mcp_servers.${NAME}]`, ...own);
+    lines.push(`[mcp_servers.${name}]`, ...own);
     return joinLines({ lines, eol: doc.eol });
   }
   const [start, end] = found.range;
@@ -410,9 +416,9 @@ export function tomlSetEntry(text, command, args) {
   return joinLines({ lines, eol: doc.eol });
 }
 
-// The text without [mcp_servers.cheap-eyes] and its sub-tables.
-export function tomlRemoveEntry(text) {
-  const found = tomlEntry(text);
+// The text without [mcp_servers.<name>] and its sub-tables.
+export function tomlRemoveEntry(text, name = NAME) {
+  const found = tomlEntry(text, name);
   if (found.kind !== 'table') return text;
   const doc = splitLines(text);
   const cut = new Set();
@@ -498,19 +504,20 @@ function claudeConfigFile(sys) {
   return apiOf(sys.platform).join(sys.env.CLAUDE_CONFIG_DIR || sys.homedir, '.claude.json');
 }
 
-// The user-scope cheap-eyes entry of Claude Code: { known, entry }; known is false when
-// its config file is missing or unreadable.
-function claudeEntry(sys) {
+// The user-scope cheap-eyes and cheap-eyes-local entries of Claude Code: { known, entries };
+// known is false when its config file is missing or unreadable.
+function claudeEntries(sys) {
   let text;
   try {
     text = readText(claudeConfigFile(sys));
   } catch {
-    return { known: false, entry: null };
+    return { known: false, entries: {} };
   }
-  if (text === null) return { known: false, entry: null };
+  if (text === null) return { known: false, entries: {} };
   const doc = parseJsonConfig(text);
-  if (doc.error) return { known: false, entry: null };
-  return { known: true, entry: doc.data.mcpServers?.[NAME] ?? null };
+  if (doc.error) return { known: false, entries: {} };
+  const servers = isObject(doc.data.mcpServers) ? doc.data.mcpServers : {};
+  return { known: true, entries: Object.fromEntries(NAMES.filter((n) => servers[n]).map((n) => [n, servers[n]])) };
 }
 
 // The arguments as they may be shown: the values of --env hidden.
@@ -526,43 +533,73 @@ function cursorDir(sys) {
   return apiOf(sys.platform).join(sys.homedir, '.cursor');
 }
 
-// Register through a client's own CLI: `add` with the old entry removed first.
-function cliRegister(sys, { label, found, current, addArgs, removeArgs, command }) {
-  if (current.entry && isRemote(current.entry)) return { label, status: 'skipped', why: `its cheap-eyes entry is a remote server; kept. To have both, give the remote one another name, then run the installer again` };
-  if (found.kind === 'shim-unknown') return { label, status: 'skipped', why: `${found.file} cannot be run without a shell; run this yourself: ${displayCommand(command, shownArgs(addArgs), sys.platform)}` };
-  const notes = [];
-  if (current.entry) {
-    sys.run(found, removeArgs);
-    notes.push(`replaced the earlier cheap-eyes entry (${current.entry.command ?? '?'} ...)`);
+const shownEntry = (e) => e.command ?? e.url ?? e.serverUrl ?? '?';
+const SIDE_BY_SIDE = `the ${NAME} entry is a remote server and stays as it is; files on this computer go through ${LOCAL_NAME}`;
+
+/**
+ * The name this install takes in a client, from the client's cheap-eyes and
+ * cheap-eyes-local entries: cheap-eyes, or cheap-eyes-local when cheap-eyes is a remote
+ * server. Returns { name, old, stale } (old: the entry under that name; stale: an entry
+ * of this install under the other name, to remove) or { skip } with the reason.
+ */
+export function placement(entries, dir, platform = process.platform) {
+  const main = entries[NAME] ?? null;
+  const local = entries[LOCAL_NAME] ?? null;
+  if (main && isRemote(main)) {
+    if (local && !isOurs(local, dir, platform)) return { skip: `its ${NAME} entry is a remote server and its ${LOCAL_NAME} entry is not this install's (${shownEntry(local)}); both kept` };
+    return { name: LOCAL_NAME, old: local, stale: null };
   }
-  let r = sys.run(found, addArgs);
-  if (r.code !== 0 && !current.entry) {
-    sys.run(found, removeArgs);
-    r = sys.run(found, addArgs);
-  }
-  if (r.code !== 0) return { label, status: 'failed', why: `${command} ${addArgs.slice(0, 2).join(' ')} exited with ${r.code}: ${firstLine(r.out) || 'no output'}` };
-  return { label, status: 'registered', notes };
+  return { name: NAME, old: main, stale: local && isOurs(local, dir, platform) ? LOCAL_NAME : null };
 }
 
-function registerClaudeCode(sys, node, entry) {
+// What a result says about the name: the side-by-side note, the stale entry removed.
+function placementNotes(place) {
+  const notes = [];
+  if (place.name === LOCAL_NAME) notes.push(SIDE_BY_SIDE);
+  if (place.stale) notes.push(`removed this install's ${place.stale} entry (the ${NAME} entry is no longer a remote server)`);
+  return notes;
+}
+
+// Register through a client's own CLI: `add` with the old entry under that name removed
+// first. With the config unknown nothing is removed, so a remote entry is never touched.
+function cliRegister(sys, { label, found, known, place, addArgs, removeArgs, command }) {
+  if (found.kind === 'shim-unknown') return { label, status: 'skipped', why: `${found.file} cannot be run without a shell; run this yourself: ${displayCommand(command, shownArgs(addArgs), sys.platform)}` };
+  const notes = [];
+  if (place.old) {
+    sys.run(found, removeArgs(place.name));
+    notes.push(`replaced the earlier ${place.name} entry (${shownEntry(place.old)} ...)`);
+  }
+  const r = sys.run(found, addArgs);
+  if (r.code !== 0) {
+    const hint = known ? '' : `; if a ${place.name} entry is there already, it was left alone: remove it with \`${command} ${removeArgs(place.name).join(' ')}\` if it is an old local one, then run this again`;
+    return { label, status: 'failed', why: `${command} ${addArgs.slice(0, 2).join(' ')} exited with ${r.code}: ${firstLine(r.out) || 'no output'}${hint}` };
+  }
+  if (place.stale) sys.run(found, removeArgs(place.stale));
+  return { label, status: 'registered', as: place.name, notes: [...placementNotes(place), ...notes] };
+}
+
+function registerClaudeCode(sys, node, entry, dir) {
   const label = 'Claude Code';
   const found = sys.find('claude');
   if (!found) return { label, status: 'skipped', why: 'not found (no `claude` command on PATH)' };
-  const current = claudeEntry(sys);
-  const { env, extra } = carryOver(current.entry);
+  const { known, entries } = claudeEntries(sys);
+  const place = placement(entries, dir, sys.platform);
+  if (place.skip) return { label, status: 'skipped', why: place.skip };
+  const { env, extra } = carryOver(place.old);
   const args = [entry, ...extra];
-  if (current.entry && !isRemote(current.entry) && current.entry.command === node && same(current.entry.args, args)) return { label, status: 'already', record: { via: 'cli' } };
-  const addArgs = ['mcp', 'add', '--scope', 'user', ...envArgs(env), '--transport', 'stdio', NAME, '--', node, ...args];
-  const r = cliRegister(sys, { label, found, current, addArgs, removeArgs: ['mcp', 'remove', '--scope', 'user', NAME], command: 'claude' });
+  const record = { via: 'cli', name: place.name };
+  if (place.old && !isRemote(place.old) && place.old.command === node && same(place.old.args, args) && !place.stale) return { label, status: 'already', as: place.name, notes: placementNotes(place), record };
+  const addArgs = ['mcp', 'add', '--scope', 'user', ...envArgs(env), '--transport', 'stdio', place.name, '--', node, ...args];
+  const r = cliRegister(sys, { label, found, known, place, addArgs, removeArgs: (n) => ['mcp', 'remove', '--scope', 'user', n], command: 'claude' });
   if (r.status === 'registered') {
-    r.how = 'user scope, through `claude mcp add`';
+    r.how = 'in user scope, through `claude mcp add`';
     if (Object.keys(env).length) r.notes.push(`its environment kept: ${envNames(env)}`);
-    r.record = { via: 'cli' };
+    r.record = record;
   }
   return r;
 }
 
-function registerCodex(sys, node, entry) {
+function registerCodex(sys, node, entry, dir) {
   const label = 'Codex';
   const file = apiOf(sys.platform).join(codexHome(sys), 'config.toml');
   const found = sys.find('codex');
@@ -572,30 +609,35 @@ function registerCodex(sys, node, entry) {
   } catch (e) {
     return { label, status: 'failed', why: `${file}: ${e.code ?? e.message}` };
   }
-  const cur = text === null ? { kind: 'none' } : tomlEntry(text);
-  if (cur.kind === 'other' && !found) return { label, status: 'skipped', why: `${file}: the cheap-eyes entry is there, but ${cur.why}; edit it by hand` };
-  const current = { entry: cur.kind === 'table' ? cur.entry : null };
-  const { env, extra } = carryOver(current.entry);
+  const tables = Object.fromEntries(NAMES.map((n) => [n, text === null ? { kind: 'none' } : tomlEntry(text, n)]));
+  const odd = NAMES.find((n) => tables[n].kind === 'other');
+  if (odd && !found) return { label, status: 'skipped', why: `${file}: the ${odd} entry is there, but ${tables[odd].why}; edit it by hand` };
+  const entries = Object.fromEntries(NAMES.filter((n) => tables[n].kind === 'table').map((n) => [n, tables[n].entry]));
+  const place = placement(entries, dir, sys.platform);
+  if (place.skip) return { label, status: 'skipped', why: `${file}: ${place.skip}` };
+  const { env, extra } = carryOver(place.old);
   const args = [entry, ...extra];
-  if (current.entry && !isRemote(current.entry) && current.entry.command === node && same(current.entry.args, args)) return { label, status: 'already', record: { via: found ? 'cli' : 'file', file } };
+  const record = { via: found ? 'cli' : 'file', file, name: place.name };
+  if (place.old && !isRemote(place.old) && place.old.command === node && same(place.old.args, args) && !place.stale) return { label, status: 'already', as: place.name, notes: placementNotes(place), record };
   if (found) {
-    const addArgs = ['mcp', 'add', NAME, ...envArgs(env), '--', node, ...args];
-    const r = cliRegister(sys, { label, found, current, addArgs, removeArgs: ['mcp', 'remove', NAME], command: 'codex' });
+    const addArgs = ['mcp', 'add', place.name, ...envArgs(env), '--', node, ...args];
+    const r = cliRegister(sys, { label, found, known: !odd, place, addArgs, removeArgs: (n) => ['mcp', 'remove', n], command: 'codex' });
     if (r.status === 'registered') {
       r.how = 'through `codex mcp add`';
       if (Object.keys(env).length) r.notes.push(`its environment kept: ${envNames(env)}`);
-      r.record = { via: 'cli', file };
+      r.record = record;
     }
     return r;
   }
   if (text === null) return { label, status: 'skipped', why: `not found (no \`codex\` command on PATH and no ${file})` };
-  if (current.entry && isRemote(current.entry)) return { label, status: 'skipped', why: `${file}: its cheap-eyes entry is a remote server; kept` };
-  const backup = writeWithBackup(file, tomlSetEntry(text, node, args));
-  return { label, status: 'registered', how: `in ${file}`, notes: [`backup: ${backup}`, ...(current.entry ? ['replaced the earlier cheap-eyes table'] : [])], record: { via: 'file', file } };
+  let out = tomlSetEntry(text, node, args, place.name);
+  if (place.stale) out = tomlRemoveEntry(out, place.stale);
+  const backup = writeWithBackup(file, out);
+  return { label, status: 'registered', as: place.name, how: `in ${file}`, notes: [...placementNotes(place), `backup: ${backup}`, ...(place.old ? [`replaced the earlier ${place.name} table`] : [])], record };
 }
 
 // Add or replace the entry in a JSON file with an "mcpServers" object.
-function registerJson(label, file, node, entry, { create }) {
+function registerJson(label, file, node, entry, dir, platform, { create }) {
   let text;
   try {
     text = readText(file);
@@ -605,21 +647,23 @@ function registerJson(label, file, node, entry, { create }) {
   if (text === null && !create) return { label, status: 'skipped', why: `not found (${file})` };
   const doc = parseJsonConfig(text ?? '');
   if (doc.error) return { label, status: 'skipped', why: `${file}: ${doc.error}; add the entry by hand (see the manual install in the README)` };
-  const servers = doc.data.mcpServers ?? {};
-  const old = servers[NAME];
-  if (old && isRemote(old)) return { label, status: 'skipped', why: `${file}: its cheap-eyes entry is a remote server; kept` };
-  const want = wantedJsonEntry(old, node, entry);
-  if (old && same(old, want)) return { label, status: 'already', record: { file } };
+  const servers = isObject(doc.data.mcpServers) ? doc.data.mcpServers : {};
+  const place = placement(servers, dir, platform);
+  if (place.skip) return { label, status: 'skipped', why: `${file}: ${place.skip}` };
+  const want = wantedJsonEntry(place.old, node, entry);
+  if (place.old && same(place.old, want) && !place.stale) return { label, status: 'already', as: place.name, notes: placementNotes(place), record: { file } };
   const createdKey = doc.data.mcpServers === undefined;
-  doc.data.mcpServers = { ...servers, [NAME]: want };
+  const next = { ...servers, [place.name]: want };
+  if (place.stale) delete next[place.stale];
+  doc.data.mcpServers = next;
   const backup = writeWithBackup(file, formatJsonConfig(doc));
-  const notes = [];
+  const notes = placementNotes(place);
   if (backup) notes.push(`backup: ${backup}`);
-  if (old) notes.push(`replaced the earlier cheap-eyes entry (${old.command ?? '?'} ...)`);
-  return { label, status: 'registered', how: `in ${file}`, notes, record: { file, createdFile: text === null, createdKey } };
+  if (place.old) notes.push(`replaced the earlier ${place.name} entry (${shownEntry(place.old)} ...)`);
+  return { label, status: 'registered', as: place.name, how: `in ${file}`, notes, record: { file, createdFile: text === null, createdKey } };
 }
 
-function registerDesktop(sys, node, entry) {
+function registerDesktop(sys, node, entry, dir) {
   const label = 'Claude Desktop';
   const dirs = desktopDataDirs(sys);
   for (const d of dirs) {
@@ -628,16 +672,16 @@ function registerDesktop(sys, node, entry) {
   }
   const live = desktopLiveDir(dirs);
   if (!live) return { label, status: 'skipped', why: `not found (no data folder of Claude Desktop). With Claude Desktop, the extension is the simpler way: ${RELEASES} (cheap-eyes-<version>.mcpb)` };
-  const r = registerJson(label, path.join(live, 'claude_desktop_config.json'), node, entry, { create: true });
+  const r = registerJson(label, path.join(live, 'claude_desktop_config.json'), node, entry, dir, sys.platform, { create: true });
   if (r.status === 'registered') r.notes.push('Claude Desktop has no project folder: name the folders it may read (see below)');
   return r;
 }
 
-function registerCursor(sys, node, entry) {
+function registerCursor(sys, node, entry, dir) {
   const label = 'Cursor';
-  const dir = cursorDir(sys);
-  if (!isDir(dir)) return { label, status: 'skipped', why: `not found (${dir} does not exist)` };
-  return registerJson(label, path.join(dir, 'mcp.json'), node, entry, { create: true });
+  const cdir = cursorDir(sys);
+  if (!isDir(cdir)) return { label, status: 'skipped', why: `not found (${cdir} does not exist)` };
+  return registerJson(label, path.join(cdir, 'mcp.json'), node, entry, dir, sys.platform, { create: true });
 }
 
 const CLIENTS = [
@@ -684,7 +728,7 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
   for (const [id, fn] of CLIENTS) {
     let r;
     try {
-      r = fn(sys, node, entry);
+      r = fn(sys, node, entry, dir);
     } catch (e) {
       r = { label: id, status: 'failed', why: e.code ?? e.message };
     }
@@ -709,7 +753,8 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
     'Clients:',
   ];
   for (const r of results) {
-    const head = { registered: 'registered', already: 'already registered, nothing changed', skipped: 'skipped', failed: 'FAILED' }[r.status];
+    const as = r.as === LOCAL_NAME ? ` as ${LOCAL_NAME}` : '';
+    const head = { registered: `registered${as}`, already: `already registered${as}, nothing changed`, skipped: 'skipped', failed: 'FAILED' }[r.status];
     lines.push(`  ${r.label}: ${head}${r.how ? ` ${r.how}` : ''}${r.why ? `: ${r.why}` : ''}`);
     for (const n of r.notes ?? []) lines.push(`    ${n}`);
   }
@@ -730,6 +775,15 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
 
 // ---- uninstall ----
 
+// The result of removing this install's entries: `removed` and `kept` hold names.
+function unregisterResult(label, where, removed, kept, extraNotes = []) {
+  if (!removed.length) return kept.length ? { label, status: 'kept', why: `${where}${kept.map((k) => k.why).join('; ')}` } : null;
+  const names = removed.length === 1 && removed[0] === NAME ? '' : `${removed.join(' and ')} `;
+  return { label, status: 'removed', names, notes: [...kept.map((k) => `kept: ${k.why}`), ...extraNotes] };
+}
+
+const keptWhy = (n, e) => ({ why: isRemote(e) ? `its ${n} entry is a remote server (${shownEntry(e)})` : `its ${n} entry is not this install's (${shownEntry(e)})` });
+
 function unregisterJson(label, file, dir, rec, platform) {
   let text;
   try {
@@ -740,28 +794,47 @@ function unregisterJson(label, file, dir, rec, platform) {
   if (text === null) return null;
   const doc = parseJsonConfig(text);
   if (doc.error) return { label, status: 'skipped', why: `${file}: ${doc.error}` };
-  const old = doc.data.mcpServers?.[NAME];
-  if (!old) return null;
-  if (!isOurs(old, dir, platform)) return { label, status: 'kept', why: `${file}: its cheap-eyes entry is not this install's (${old.command ?? old.url ?? '?'})` };
-  delete doc.data.mcpServers[NAME];
-  if (rec?.createdKey && !Object.keys(doc.data.mcpServers).length) delete doc.data.mcpServers;
+  const servers = isObject(doc.data.mcpServers) ? doc.data.mcpServers : {};
+  const removed = [];
+  const kept = [];
+  for (const n of NAMES) {
+    if (!servers[n]) continue;
+    if (isOurs(servers[n], dir, platform)) {
+      delete servers[n];
+      removed.push(n);
+    } else kept.push(keptWhy(n, servers[n]));
+  }
+  const r = unregisterResult(label, `${file}: `, removed, kept);
+  if (r?.status !== 'removed') return r;
+  if (rec?.createdKey && !Object.keys(servers).length) delete doc.data.mcpServers;
   if (rec?.createdFile && !Object.keys(doc.data).length) {
     fs.rmSync(file, { force: true });
-    return { label, status: 'removed', how: `${file} (the installer had created it)` };
+    return { ...r, how: `${r.names}${file} (the installer had created it)` };
   }
   const backup = writeWithBackup(file, formatJsonConfig(doc));
-  return { label, status: 'removed', how: `from ${file}`, notes: [`backup: ${backup}`] };
+  return { ...r, how: `${r.names}from ${file}`, notes: [...r.notes, `backup: ${backup}`] };
 }
 
-function unregisterCli(sys, { label, command, found, current, wasCli, removeArgs, dir }) {
-  if (current.known && !current.entry) return null;
-  if (current.known && !isOurs(current.entry, dir, sys.platform)) return { label, status: 'kept', why: `its cheap-eyes entry is not this install's (${current.entry.command ?? current.entry.url ?? '?'})` };
-  if (!current.known && !wasCli) return null;
-  if (!found) return { label, status: 'failed', why: `\`${command}\` is not on PATH; remove the entry with: ${command} ${removeArgs.join(' ')}` };
-  if (found.kind === 'shim-unknown') return { label, status: 'failed', why: `${found.file} cannot be run without a shell; run: ${command} ${removeArgs.join(' ')}` };
-  const r = sys.run(found, removeArgs);
-  if (r.code !== 0) return { label, status: 'failed', why: `${command} ${removeArgs.slice(0, 2).join(' ')} exited with ${r.code}: ${firstLine(r.out) || 'no output'}` };
-  return { label, status: 'removed', how: `through \`${command} ${removeArgs.slice(0, 2).join(' ')}\`` };
+// Through a client's CLI. With the config unknown, only the name the installer recorded
+// is removed, and only when it registered through the CLI.
+function unregisterCli(sys, { label, command, found, known, entries, rec, removeArgs, dir }) {
+  const removing = [];
+  const kept = [];
+  if (known) {
+    for (const n of NAMES) if (entries[n]) (isOurs(entries[n], dir, sys.platform) ? removing.push(n) : kept.push(keptWhy(n, entries[n])));
+  } else if (rec?.via === 'cli') removing.push(NAMES.includes(rec.name) ? rec.name : NAME);
+  if (!removing.length) return unregisterResult(label, '', [], kept);
+  const how = (n) => `${command} ${removeArgs(n).join(' ')}`;
+  if (!found) return { label, status: 'failed', why: `\`${command}\` is not on PATH; remove the entry with: ${removing.map(how).join(' and ')}` };
+  if (found.kind === 'shim-unknown') return { label, status: 'failed', why: `${found.file} cannot be run without a shell; run: ${removing.map(how).join(' and ')}` };
+  const removed = [];
+  for (const n of removing) {
+    const r = sys.run(found, removeArgs(n));
+    if (r.code !== 0) return { label, status: 'failed', why: `${command} ${removeArgs(n).slice(0, 2).join(' ')} ${n} exited with ${r.code}: ${firstLine(r.out) || 'no output'}`, notes: removed.length ? [`removed: ${removed.join(', ')}`] : [] };
+    removed.push(n);
+  }
+  const r = unregisterResult(label, '', removed, kept);
+  return { ...r, how: `${r.names}through \`${command} ${removeArgs(NAME).slice(0, 2).join(' ')}\`` };
 }
 
 function unregisterCodex(sys, dir, rec) {
@@ -774,16 +847,26 @@ function unregisterCodex(sys, dir, rec) {
   } catch (e) {
     return { label, status: 'failed', why: `${file}: ${e.code ?? e.message}` };
   }
-  const cur = text === null ? null : tomlEntry(text);
-  if (found) {
-    const current = cur === null ? { known: false, entry: null } : cur.kind === 'other' ? { known: false, entry: null } : { known: true, entry: cur.kind === 'table' ? cur.entry : null };
-    return unregisterCli(sys, { label, command: 'codex', found, current, wasCli: rec?.via === 'cli', removeArgs: ['mcp', 'remove', NAME], dir });
+  const tables = Object.fromEntries(NAMES.map((n) => [n, text === null ? null : tomlEntry(text, n)]));
+  const odd = NAMES.find((n) => tables[n]?.kind === 'other');
+  const entries = Object.fromEntries(NAMES.filter((n) => tables[n]?.kind === 'table').map((n) => [n, tables[n].entry]));
+  if (found) return unregisterCli(sys, { label, command: 'codex', found, known: text !== null && !odd, entries, rec, removeArgs: (n) => ['mcp', 'remove', n], dir });
+  if (odd) return { label, status: 'skipped', why: `${file}: the ${odd} entry is there, but ${tables[odd].why}; edit it by hand` };
+  if (!Object.keys(entries).length) return rec?.via === 'cli' ? { label, status: 'failed', why: `\`codex\` is not on PATH; remove the entry with: codex mcp remove ${NAMES.includes(rec.name) ? rec.name : NAME}` } : null;
+  const removed = [];
+  const kept = [];
+  let out = text;
+  for (const n of NAMES) {
+    if (!entries[n]) continue;
+    if (isOurs(entries[n], dir, sys.platform)) {
+      out = tomlRemoveEntry(out, n);
+      removed.push(n);
+    } else kept.push(keptWhy(n, entries[n]));
   }
-  if (cur === null || cur.kind === 'none') return rec?.via === 'cli' ? { label, status: 'failed', why: '`codex` is not on PATH; remove the entry with: codex mcp remove cheap-eyes' } : null;
-  if (cur.kind === 'other') return { label, status: 'skipped', why: `${file}: ${cur.why}; edit it by hand` };
-  if (!isOurs(cur.entry, dir, sys.platform)) return { label, status: 'kept', why: `${file}: its cheap-eyes entry is not this install's (${cur.entry.command ?? cur.entry.url ?? '?'})` };
-  const backup = writeWithBackup(file, tomlRemoveEntry(text));
-  return { label, status: 'removed', how: `from ${file}`, notes: [`backup: ${backup}`] };
+  const r = unregisterResult(label, `${file}: `, removed, kept);
+  if (r?.status !== 'removed') return r;
+  const backup = writeWithBackup(file, out);
+  return { ...r, how: `${r.names}from ${file}`, notes: [...r.notes, `backup: ${backup}`] };
 }
 
 // The state folder of the server and what deleting it means.
@@ -850,7 +933,7 @@ export function unregister({ dir, purge = false, sys = realSys() }) {
       results.push({ label: '?', status: 'failed', why: e.code ?? e.message });
     }
   };
-  run(() => unregisterCli(sys, { label: 'Claude Code', command: 'claude', found: sys.find('claude'), current: claudeEntry(sys), wasCli: rec['claude-code']?.via === 'cli', removeArgs: ['mcp', 'remove', '--scope', 'user', NAME], dir }));
+  run(() => unregisterCli(sys, { label: 'Claude Code', command: 'claude', found: sys.find('claude'), ...claudeEntries(sys), rec: rec['claude-code'], removeArgs: (n) => ['mcp', 'remove', '--scope', 'user', n], dir }));
   run(() => unregisterCodex(sys, dir, rec.codex));
   for (const d of desktopDataDirs(sys)) run(() => unregisterJson('Claude Desktop', path.join(d, 'claude_desktop_config.json'), dir, rec['claude-desktop']?.file && path.resolve(rec['claude-desktop'].file) === path.resolve(d, 'claude_desktop_config.json') ? rec['claude-desktop'] : null, sys.platform));
   run(() => unregisterJson('Cursor', path.join(cursorDir(sys), 'mcp.json'), dir, rec.cursor, sys.platform));

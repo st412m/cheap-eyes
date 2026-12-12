@@ -486,7 +486,8 @@ test('lock of a live process, or one recorded on another machine, is waited for;
     let ran = false;
     await refused(
       underPickLock(s.stateDir, null, async () => ((ran = true), NEW_PIN), { waitMs: 100, sleep: (ms) => new Promise((r) => setTimeout(r, 20)) }),
-      new RegExp(`models are being picked by process ${holder.pid}.* since 2026-11-15T09:00:00\\.000Z \\(lock .*models\\.json\\.lock\\); waited 0 s\\. Try again in a few minutes; if no other cheap-eyes is running, delete the lock file`),
+      // The holder's host is not part of the answer the client gets.
+      new RegExp(`models are being picked by process ${holder.pid} since 2026-11-15T09:00:00\\.000Z \\(lock .*models\\.json\\.lock\\); waited 0 s\\. Try again in a few minutes; if no other cheap-eyes is running, delete the lock file`),
     );
     assert.equal(ran, false);
     assert.equal(fs.existsSync(lock), true, 'a live holder keeps its lock');

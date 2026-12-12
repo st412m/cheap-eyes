@@ -1,20 +1,21 @@
 // End-to-end check of the install scripts (install/) in a sandbox home folder: the CI
 // job "install" runs it on Linux, macOS and Windows.
 //
-//   node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz> [--download-node]
+//   node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node]
 //
 // HOME / USERPROFILE / LOCALAPPDATA / APPDATA point into a temporary folder; fake
 // `claude` and `codex` commands on PATH record their arguments and keep their entry the
 // way the real ones do. Claude Desktop, Cursor and Codex have config files with
-// unrelated content before the run. Checked: entries with absolute paths, unrelated
-// content kept, backups, a second run that changes nothing, the registered command
-// answering MCP initialize and tools/list over stdio, and an uninstall that leaves every
-// file as it was. The first run is install.ps1 under Windows PowerShell (powershell.exe,
+// unrelated content before the run; Claude Code has a remote cheap-eyes entry, so the
+// install goes next to it as cheap-eyes-local. Checked: entries with absolute paths,
+// unrelated content and the remote entry kept, backups, a second run that changes
+// nothing, the registered command answering MCP initialize and tools/list over stdio,
+// and an uninstall that leaves every file as it was. The first run is install.ps1 under Windows PowerShell (powershell.exe,
 // 5.1) or install.sh; the second run and the uninstall go through install.cmd or
 // install.command.
 //
 // --download-node: no Node on PATH for the scripts, so they download it from nodejs.org
-// and check it against SHASUMS256.txt; the `codex` command is left out, so the Codex
+// (the musl build on Alpine) and check it against SHASUMS256.txt; the `codex` command is left out, so the Codex
 // config file is edited directly.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -27,9 +28,11 @@ const ROOT = path.join(import.meta.dirname, '..');
 const WIN = process.platform === 'win32';
 const args = process.argv.slice(2);
 const download = args.includes('--download-node');
-const tgz = args.find((a) => !a.startsWith('--'));
+const given = args.find((a) => !a.startsWith('--'));
+const packed = (dir) => fs.readdirSync(dir).filter((n) => /^cheap-eyes-.*\.tgz$/.test(n)).map((n) => path.join(dir, n));
+const tgz = given && fs.existsSync(given) && fs.statSync(given).isDirectory() ? packed(given)[0] : given;
 if (!tgz || !fs.existsSync(tgz)) {
-  console.error('usage: node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz> [--download-node]');
+  console.error('usage: node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node]');
   process.exit(2);
 }
 
@@ -48,6 +51,11 @@ const stateDir = WIN ? path.join(local, 'cheap-eyes') : path.join(home, '.local'
 
 // ---- the fake client commands ----
 
+// The fake commands run on this Node by absolute path: the scripts may see no Node on PATH.
+// Without /proc, process.execPath can be a bare "node".
+const nodeBin = path.isAbsolute(process.execPath)
+  ? process.execPath
+  : (process.env.PATH ?? '').split(path.delimiter).map((d) => path.join(d, process.execPath)).find((p) => fs.existsSync(p)) ?? process.execPath;
 const clientsUrl = pathToFileURL(path.join(ROOT, 'src', 'clients.js')).href;
 const shimCode = {
   claude: `import fs from 'node:fs';
@@ -82,10 +90,11 @@ fs.appendFileSync(process.env.CE_SHIM_LOG, JSON.stringify({ name: 'codex', args 
 const file = path.join(os.homedir(), '.codex', 'config.toml');
 let text = '';
 try { text = fs.readFileSync(file, 'utf8'); } catch {}
+const name = args[1] === 'add' ? args[2] : args[args.length - 1];
 if (args[1] === 'add') {
   const sep = args.indexOf('--');
-  text = tomlSetEntry(tomlRemoveEntry(text), args[sep + 1], args.slice(sep + 2));
-} else if (args[1] === 'remove') text = tomlRemoveEntry(text);
+  text = tomlSetEntry(tomlRemoveEntry(text, name), args[sep + 1], args.slice(sep + 2), name);
+} else if (args[1] === 'remove') text = tomlRemoveEntry(text, name);
 fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, text);
 `,
@@ -94,13 +103,15 @@ for (const name of download ? ['claude'] : ['claude', 'codex']) {
   fs.writeFileSync(path.join(shims, `rec-${name}.mjs`), shimCode[name]);
   // The same shapes as the real ones: an npm cmd shim on Windows, a script elsewhere.
   if (WIN) fs.writeFileSync(path.join(shims, `${name}.cmd`), `@ECHO off\r\nnode "%~dp0\\rec-${name}.mjs" %*\r\n`);
-  else fs.writeFileSync(path.join(shims, name), `#!/bin/sh\nexec "${process.execPath}" "${path.join(shims, `rec-${name}.mjs`)}" "$@"\n`, { mode: 0o755 });
+  else fs.writeFileSync(path.join(shims, name), `#!/bin/sh\nexec "${nodeBin}" "${path.join(shims, `rec-${name}.mjs`)}" "$@"\n`, { mode: 0o755 });
 }
 const calls = () => (fs.existsSync(shimLog) ? fs.readFileSync(shimLog, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 // ---- config files with unrelated content ----
 
 const other = { command: 'other-server', args: ['--flag'] };
+// Claude Code also has the remote server under the name cheap-eyes.
+const remote = { type: 'http', url: 'https://example.com/private_x/mcp' };
 const files = {
   cursor: path.join(home, '.cursor', 'mcp.json'),
   codex: path.join(home, '.codex', 'config.toml'),
@@ -111,7 +122,7 @@ const originals = {
   cursor: JSON.stringify({ mcpServers: { other }, 'editor.fontSize': 14 }, null, 2),
   codex: 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]\n',
   desktop: JSON.stringify({ preferences: { sidebar: true }, mcpServers: { other } }, null, 2),
-  claude: JSON.stringify({ numStartups: 3, mcpServers: { other } }, null, 2),
+  claude: JSON.stringify({ numStartups: 3, mcpServers: { other, 'cheap-eyes': remote } }, null, 2),
 };
 for (const [k, text] of Object.entries(originals)) {
   fs.mkdirSync(path.dirname(files[k]), { recursive: true });
@@ -182,6 +193,8 @@ assert.ok(path.isAbsolute(node) && fs.existsSync(node), `node is not an absolute
 if (download) {
   assert.match(out1, /Checksum OK \(SHA-256 from https:\/\/nodejs\.org\/dist\/v[\d.]+\/SHASUMS256\.txt\)/);
   assert.match(out1, /downloaded from nodejs\.org/);
+  // Alpine: the musl build, checked like the others.
+  if (fs.existsSync('/etc/alpine-release')) assert.match(out1, /musl libc found: using the musl build of Node\nDownloading Node v[\d.]+ \(node-v[\d.]+-linux-x64-musl\.tar\.(xz|gz)\)/);
   assert.ok(node.startsWith(path.join(installDir, 'node')), `the downloaded Node is not in the install folder: ${node}`);
 } else {
   assert.match(out1, /found on this computer/);
@@ -199,8 +212,10 @@ assert.ok(codexText.startsWith(originals.codex), 'the Codex config lost its cont
 assert.ok(codexText.includes(`[mcp_servers.cheap-eyes]\ncommand = ${JSON.stringify(node)}\nargs = [${JSON.stringify(entry)}]\n`), codexText);
 if (download) assert.equal(read(files.codex + '.cheap-eyes.bak'), originals.codex);
 const claudeAdd = calls().filter((c) => c.name === 'claude' && c.args[1] === 'add');
-assert.deepEqual(claudeAdd.at(-1).args, ['mcp', 'add', '--scope', 'user', '--transport', 'stdio', 'cheap-eyes', '--', node, entry]);
-assert.deepEqual(json(files.claude).mcpServers.other, other);
+assert.deepEqual(claudeAdd.at(-1).args, ['mcp', 'add', '--scope', 'user', '--transport', 'stdio', 'cheap-eyes-local', '--', node, entry]);
+assert.deepEqual(json(files.claude).mcpServers, { other, 'cheap-eyes': remote, 'cheap-eyes-local': { type: 'stdio', command: node, args: [entry], env: {} } });
+assert.ok(!calls().some((c) => c.name === 'claude' && c.args[1] === 'remove'), 'the remote cheap-eyes was removed');
+assert.match(out1, /Claude Code: registered as cheap-eyes-local in user scope, through `claude mcp add`\r?\n {4}the cheap-eyes entry is a remote server and stays as it is; files on this computer go through cheap-eyes-local/);
 if (!download) assert.deepEqual(calls().filter((c) => c.name === 'codex').at(-1).args, ['mcp', 'add', 'cheap-eyes', '--', node, entry]);
 for (const label of ['Claude Code', 'Codex', 'Claude Desktop', 'Cursor']) assert.match(out1, new RegExp(`${label}: registered`));
 assert.match(out1, /Next: restart the client/);
@@ -220,7 +235,8 @@ const callCount = calls().length;
 const out2 = runScript('install again', 'launcher');
 assert.deepEqual(snapshot(), before);
 assert.equal(calls().length, callCount, 'the second run called a client CLI');
-for (const label of ['Claude Code', 'Codex', 'Claude Desktop', 'Cursor']) assert.match(out2, new RegExp(`${label}: already registered, nothing changed`));
+for (const label of ['Codex', 'Claude Desktop', 'Cursor']) assert.match(out2, new RegExp(`${label}: already registered, nothing changed`));
+assert.match(out2, /Claude Code: already registered as cheap-eyes-local, nothing changed/);
 
 // ---- 3: the registered command answers over stdio ----
 
@@ -244,6 +260,7 @@ await new Promise((resolve, reject) => {
       buf = buf.slice(nl + 1);
       if (msg.id === 1) {
         assert.equal(msg.result?.serverInfo?.name, 'cheap-eyes', JSON.stringify(msg));
+        assert.match(msg.result?.instructions ?? '', /^cheap-eyes over stdio: reads files on this computer/, JSON.stringify(msg));
         send({ method: 'notifications/initialized' });
         send({ id: 2, method: 'tools/list', params: {} });
       } else if (msg.id === 2) {
@@ -272,9 +289,10 @@ const out3 = runScript('uninstall', 'launcher', ['uninstall']);
 assert.ok(!fs.existsSync(installDir), `${installDir} is still there`);
 assert.deepEqual(json(files.cursor), JSON.parse(originals.cursor));
 assert.deepEqual(json(files.desktop), JSON.parse(originals.desktop));
-assert.deepEqual(json(files.claude).mcpServers, { other });
+assert.deepEqual(json(files.claude).mcpServers, { other, 'cheap-eyes': remote });
 assert.equal(read(files.codex), originals.codex);
-assert.deepEqual(calls().filter((c) => c.name === 'claude').at(-1).args, ['mcp', 'remove', '--scope', 'user', 'cheap-eyes']);
+assert.deepEqual(calls().filter((c) => c.name === 'claude' && c.args[1] === 'remove').map((c) => c.args), [['mcp', 'remove', '--scope', 'user', 'cheap-eyes-local']]);
+assert.match(out3, /Claude Code: removed cheap-eyes-local through `claude mcp remove`\r?\n {4}kept: its cheap-eyes entry is a remote server/);
 if (!download) assert.deepEqual(calls().filter((c) => c.name === 'codex').at(-1).args, ['mcp', 'remove', 'cheap-eyes']);
 assert.ok(fs.existsSync(path.join(stateDir, 'openrouter-key')), 'the state folder went without purge');
 assert.match(out3, /State folder kept: /);

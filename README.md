@@ -77,8 +77,12 @@ Home Assistant app, the Docker image on another machine, `serve --http` for clau
 reads the files of its own machine, and web pages; it cannot open a path on your
 computer, and nothing is uploaded to it. For files on **your computer**, install
 cheap-eyes **locally**: your client (Claude Code, Codex, Claude Desktop, Cursor) starts
-it on your computer. Both can be connected at once; give the remote one another name in
-the client, such as `cheap-eyes-remote`.
+it on your computer. Both can be connected at once. When a client already has the
+remote server under the name `cheap-eyes`, the [local install](#local-install) leaves it
+as it is and adds itself next to it as `cheap-eyes-local`; uninstalling removes only
+`cheap-eyes-local`. Each server tells the agent where it reads files: the local one
+"reads files on this computer", the remote one "reads files on the
+server only, not on the client's machine".
 
 ### Local install
 
@@ -129,8 +133,9 @@ What it changes:
   through `codex mcp add` or `~/.codex/config.toml`, Claude Desktop in
   `claude_desktop_config.json`, and Cursor in `~/.cursor/mcp.json`. The command in each
   entry uses absolute paths, because apps such as Claude Desktop do not see your
-  shell's PATH. Only the `cheap-eyes` entry is touched, and a file is copied to
-  `<file>.cheap-eyes.bak` before it is changed.
+  shell's PATH. Only the `cheap-eyes` entry (or `cheap-eyes-local`, next to a remote
+  `cheap-eyes`) is touched, and a file is copied to `<file>.cheap-eyes.bak` before it is
+  changed.
 - **Claude Desktop with the extension:** when the cheap-eyes extension (`.mcpb`) is
   installed in Claude Desktop, the installer leaves Claude Desktop alone.
 - **Folders for Claude Desktop:** it has no project folder, so name the folders it may

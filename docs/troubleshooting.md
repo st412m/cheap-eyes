@@ -92,9 +92,17 @@ The [install scripts](installation.md#install-scripts) print `cheap-eyes install
   `SHASUMS256.txt`, and nothing was installed. That is a broken download, or a proxy
   that changes downloads. Run it again; if it repeats, download Node.js from another
   network.
-- **Alpine and other musl Linux.** The script downloads only the glibc builds of
-  Node.js. Install Node.js 22.21 or newer from the system packages, or use the
-  [Docker image](installation.md#docker).
+- **Alpine and other musl Linux.** On x64 the script downloads the musl build of
+  Node.js, which needs three libraries a base Alpine lacks.
+  - *the musl build of Node needs libstdc++.so.6 libgcc_s.so.1 libatomic.so.1 …*: run
+    `apk add libstdc++ libatomic` (libstdc++ brings libgcc), then run the script again.
+  - *the downloaded Node does not start on this system: …*: the libraries are there but
+    do not fit. Install Node.js 22.21 or newer from the system packages instead
+    (Alpine 3.22 or newer: `apk add nodejs npm`); a Node on PATH is used as it is.
+  - *… musl libc (Alpine) on arm64 …*: nodejs.org builds Node.js for musl only on x64.
+    Use the system Node.js as above, or the [Docker image](installation.md#docker).
+  - A glibc system with the `musl` package installed is still treated as glibc: the
+    script asks `getconf GNU_LIBC_VERSION` first.
 - **"running scripts is disabled on this system"** (Windows) comes from starting
   `install.ps1` directly: the execution policy blocks `.ps1` files. Use `install.cmd`,
   `powershell -ExecutionPolicy Bypass -File install.ps1`, or the `irm … | iex` line.
@@ -119,8 +127,18 @@ The [install scripts](installation.md#install-scripts) print `cheap-eyes install
 - **`Claude Desktop: skipped: the cheap-eyes extension is installed`.** The extension
   runs cheap-eyes already. To use the installed copy instead, remove the extension in
   **Settings → Extensions**, then run the script again.
-- **`skipped: … remote server; kept`.** The client has a `cheap-eyes` entry for an HTTP
-  server. Give that entry another name, then run the script again to add the local one.
+- **`registered as cheap-eyes-local`.** Not an error: the client's `cheap-eyes` entry is a
+  remote server, so the local install sits next to it under the name `cheap-eyes-local`.
+  Both stay connected; the remote one reads files on its server, the local one on this
+  computer.
+- **`skipped: its cheap-eyes entry is a remote server and its cheap-eyes-local entry is
+  not this install's`.** Another copy of cheap-eyes (another install folder, an entry
+  made by hand) already holds `cheap-eyes-local`. Both entries stay. Remove that
+  `cheap-eyes-local` entry if it is stale, then run the script again.
+- **`FAILED: … mcp add exited with … it was left alone`.** The script could not read the
+  client's config file, so it could not see whether the name is taken, and it removes
+  nothing it cannot see. If the entry there is an old local one, remove it with the
+  command printed and run the script again.
 - **`… is not plain JSON` / `… edit it by hand`.** A config file has comments or an entry
   in a form the script does not edit. The file stays as it is; add the entry by hand.
 - **Node in use (Windows).** *Node in … is in use … keeps its version*: a running client

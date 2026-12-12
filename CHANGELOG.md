@@ -113,25 +113,41 @@
     nodejs.org, checked against the release's `SHASUMS256.txt` and refused on a
     mismatch, goes into `%LOCALAPPDATA%\Programs\cheap-eyes` or
     `~/.local/share/cheap-eyes`. No admin rights, no PATH change.
+  - musl Linux (Alpine) on x64 gets the official `linux-x64-musl` build, checked the
+    same way. It needs `libstdc++`, `libgcc` and `libatomic`; without them the script
+    stops before the download and names `apk add libstdc++ libatomic`. musl is told
+    apart by `getconf GNU_LIBC_VERSION`, `ldd --version` and `/lib/ld-musl-*.so.1`.
+    On arm64 musl, where nodejs.org has no build, it stops and points to the system
+    Node.js or Docker. A downloaded Node is run once before it is put in place.
   - cheap-eyes from npm into the same folder; `CHEAP_EYES_INSTALL_SPEC` overrides what
     is installed.
   - The server is added, with absolute paths, to Claude Code (`claude mcp add --scope
     user`), Codex (`codex mcp add`, or the `[mcp_servers.cheap-eyes]` table of
     `~/.codex/config.toml`), Claude Desktop (`claude_desktop_config.json`, but not when
     the cheap-eyes extension is installed) and Cursor (`~/.cursor/mcp.json`). Each
-    client counts only when it is present. Only the `cheap-eyes` entry is touched, and
-    a changed file is backed up as `<file>.cheap-eyes.bak`.
+    client counts only when it is present. Only the `cheap-eyes` and `cheap-eyes-local`
+    entries are touched, and a changed file is backed up as `<file>.cheap-eyes.bak`.
+  - Local and remote side by side: when a client's `cheap-eyes` entry is a remote
+    server, it stays as it is and the local install is added as `cheap-eyes-local`; the
+    summary says so. A `cheap-eyes-local` that is not this install's is kept and named.
+    Uninstall removes this install's entries under either name and never the remote one.
   - The summary lists the Node.js used, the folder and each client.
   - A second run updates. `uninstall` removes exactly the entries of this install and
     the folder; `purge` also deletes the state folder.
   - The registration lives in the package (`src/clients.js`). The CI job `install` runs
     the scripts on Linux, macOS and Windows (PowerShell 5.1), with and without a Node.js
-    on PATH. See [install scripts](docs/installation.md#install-scripts).
+    on PATH, and in an Alpine container with the musl download. See
+    [install scripts](docs/installation.md#install-scripts).
 - **README: remote or local.** A remote server reads only its own machine's files;
   files on your computer need the local install (new section
   [`#local-install`](README.md#local-install), where the remote server's refusal
-  already pointed), and both can be connected at once. The README also gains a manual
+  already pointed), and both can be connected at once (the install scripts name the
+  local one `cheap-eyes-local` next to a remote `cheap-eyes`). The README also gains a manual
   install for each client, with absolute paths.
+- **Server instructions.** The MCP `initialize` answer carries `instructions` that say
+  where files are read, so an agent with both servers can tell them apart: a stdio
+  server "reads files on this computer", an HTTP server "reads files on
+  the server only, not on the client's machine".
 - **grep** runs in one worker per job, fed batches of lines; the 5 s pattern timeout
   applies per batch.
 - A `schema` job's source copy of a plain text file holds the lines sent to the model,
@@ -172,7 +188,8 @@
   folder; `cheap-eyes logout` removes it.
 - The install scripts replace an existing `cheap-eyes` entry in a client (such as
   `npx -y cheap-eyes` from `init`) with the installed copy. The entry's environment (key,
-  proxy) and folders are carried over; a remote `cheap-eyes` entry is left alone.
+  proxy) and folders are carried over. A remote `cheap-eyes` entry is left alone, and the
+  installed copy is added next to it as `cheap-eyes-local`.
 
 ## 0.3.0 — 2026-11-15
 

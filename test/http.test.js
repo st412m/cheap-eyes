@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { parseConfig } from '../src/config.js';
 import { authorize, createHttpHandler, isLocalBind, MAX_REQUEST_BODY_BYTES, sameSecret, validateToken } from '../src/http.js';
-import { MAX_TOOL_INPUT_ELEMENTS } from '../src/server.js';
+import { MAX_TOOL_INPUT_ELEMENTS, serverInstructions } from '../src/server.js';
 import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
 
 const TOKEN = 'FAKE-test-token-0123456789abcdefghijklmnop';
@@ -140,6 +140,9 @@ test('secret path and bearer both reach MCP; each request is a fresh stateless s
   const viaPath = await rpc(`/private_${TOKEN}/mcp`, INIT);
   assert.equal(viaPath.status, 200, viaPath.text);
   assert.equal(viaPath.json.result.serverInfo.name, 'cheap-eyes');
+  // HTTP: the agent is told the files are on the server, not on its machine; no host name.
+  assert.match(viaPath.json.result.instructions, /^cheap-eyes over HTTP: reads files on the server only, not on the client's machine\./);
+  assert.equal(viaPath.json.result.instructions, serverInstructions({ remote: true }));
   assert.equal(viaPath.headers.get('mcp-session-id'), null, 'stateless: no session id');
   const viaBearer = await rpc('/mcp', INIT, { authorization: `Bearer ${TOKEN}` });
   assert.equal(viaBearer.status, 200);

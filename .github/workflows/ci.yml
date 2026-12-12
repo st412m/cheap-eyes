@@ -56,22 +56,31 @@ jobs:
   # through the registered command, uninstall (tools/ci-install.mjs). "download" runs the
   # scripts without Node on PATH: they fetch the Node LTS from nodejs.org and check it
   # against SHASUMS256.txt. On Windows the script runs under powershell.exe (5.1).
+  # "download-musl" does the same in an Alpine container (x64): the driver runs on the
+  # image's Node, which the driver keeps off the PATH of install.sh, so the musl build is
+  # downloaded. The image has libstdc++, libgcc and libatomic, which that build needs.
   install:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node-source: [system, download]
+        include:
+          - os: ubuntu-latest
+            node-source: download-musl
+            container: node:24-alpine
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - if: ${{ !matrix.container }}
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       # The fake codex command edits its config with src/clients.js, which needs them.
       - run: npm ci --omit=optional
       - run: npm pack --ignore-scripts
+      # The folder argument: the driver picks the tarball (no bash in the Alpine image).
       - name: Install scripts
-        shell: bash
-        run: node tools/ci-install.mjs "$(ls cheap-eyes-*.tgz)" ${{ matrix.node-source == 'download' && '--download-node' || '' }}
+        run: node tools/ci-install.mjs . ${{ matrix.node-source != 'system' && '--download-node' || '' }}

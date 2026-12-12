@@ -1,7 +1,8 @@
 #!/bin/sh
 # cheap-eyes installer for macOS and Linux. Node: the one on PATH when it is 22.21 or
 # newer, else the current LTS from nodejs.org, checked against the release's
-# SHASUMS256.txt, in the install folder. Then cheap-eyes from npm into the same folder,
+# SHASUMS256.txt, in the install folder (on musl Linux the x64 musl build, which needs
+# libstdc++, libgcc and libatomic). Then cheap-eyes from npm into the same folder,
 # and the server registered in the MCP clients found (src/clients.js of the package).
 # No root, no PATH change, nothing outside the install folder but the client entries.
 #
@@ -79,30 +80,69 @@ detect_platform() {
   esac
 }
 
-is_musl() {
+# The C library of this Linux: glibc or musl. glibc answers getconf GNU_LIBC_VERSION
+# (musl's getconf does not know it); this comes first because a glibc system may also
+# have the musl package, which installs /lib/ld-musl-*.so.1. On musl, ldd is the musl
+# loader and its --version names musl; the loader file alone is the last resort.
+libc_kind() {
+  if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+    echo glibc
+    return 0
+  fi
+  if ldd --version 2>&1 | grep -qi musl; then
+    echo musl
+    return 0
+  fi
   for f in /lib/ld-musl-*.so.1; do
-    [ -e "$f" ] && return 0
+    if [ -e "$f" ]; then
+      echo musl
+      return 0
+    fi
   done
-  ldd --version 2>&1 | grep -qi musl
+  echo glibc
 }
+
+# The shared libraries the musl build of Node needs that are not on this system.
+musl_libs_missing() {
+  for lib in libstdc++.so.6 libgcc_s.so.1 libatomic.so.1; do
+    have=
+    for d in /lib /usr/lib /usr/local/lib; do
+      [ -e "$d/$lib" ] && have=1
+    done
+    [ -n "$have" ] || printf '%s ' "$lib"
+  done
+}
+
+MUSL_PACKAGES="apk add libstdc++ libatomic (libstdc++ brings libgcc)"
 
 # Puts the current Node LTS into $DIR/node unless it is there already.
 download_node() {
-  if [ "$OS" = linux ] && is_musl; then
-    fail "this Linux uses musl libc (Alpine). This installer downloads only the glibc builds of Node. Install Node $NODE_MIN_MAJOR.$NODE_MIN_MINOR or newer from your system packages and run it again, or use the Docker image (ghcr.io/st412m/cheap-eyes)."
-  fi
+  suffix=
   if [ "$OS" = darwin ]; then
     key="osx-$ARCH-tar"
     ext=tar.gz
   else
-    key="linux-$ARCH"
-    if command -v xz >/dev/null 2>&1; then ext=tar.xz; else ext=tar.gz; fi
+    if [ "$(libc_kind)" = musl ]; then
+      if [ "$ARCH" != x64 ]; then
+        fail "this Linux uses musl libc (Alpine) on $ARCH, and nodejs.org builds Node for musl only on x64. Install Node $NODE_MIN_MAJOR.$NODE_MIN_MINOR or newer from your system packages (Alpine 3.22 or newer: apk add nodejs npm) and run this again, or use the Docker image (ghcr.io/st412m/cheap-eyes)."
+      fi
+      missing=$(musl_libs_missing)
+      if [ -n "$missing" ]; then
+        fail "the musl build of Node needs ${missing}which this system does not have. On Alpine: $MUSL_PACKAGES, then run this again. Or install Node $NODE_MIN_MAJOR.$NODE_MIN_MINOR or newer from the system packages (Alpine 3.22 or newer: apk add nodejs npm)."
+      fi
+      suffix=-musl
+      say "musl libc found: using the musl build of Node"
+    fi
+    key="linux-$ARCH$suffix"
+    # tar.xz when xz can be unpacked here (busybox tar does it with its own unxz), else
+    # the tar.gz of the same release.
+    if command -v xz >/dev/null 2>&1 || command -v unxz >/dev/null 2>&1; then ext=tar.xz; else ext=tar.gz; fi
   fi
   TMP=$(mktemp -d 2>/dev/null || mktemp -d -t cheap-eyes) || fail "cannot create a temporary folder"
   fetch "$DIST/index.json" "$TMP/index.json" || fail "cannot download $DIST/index.json"
   ver=$(grep '"lts":"' "$TMP/index.json" | grep "\"$key\"" | head -n 1 | sed 's/^.*"version":"\(v[0-9.]*\)".*$/\1/')
   case "$ver" in v[0-9]*) ;; *) fail "no LTS release of Node for $key in $DIST/index.json" ;; esac
-  name="node-$ver-$OS-$ARCH"
+  name="node-$ver-$OS-$ARCH$suffix"
   if [ -x "$DIR/node/bin/node" ] && [ "$("$DIR/node/bin/node" -p 'process.version' 2>/dev/null </dev/null)" = "$ver" ]; then
     say "Node $ver (the current LTS) is already in $DIR/node"
     rm -rf "$TMP"
@@ -124,6 +164,11 @@ download_node() {
     tar -xzf "$TMP/$name.$ext" -C "$TMP/x" || fail "cannot unpack $name.$ext"
   fi
   [ -x "$TMP/x/$name/bin/node" ] || fail "$name.$ext has no bin/node"
+  if ! started=$("$TMP/x/$name/bin/node" -p 'process.version' 2>&1 </dev/null) || [ "$started" != "$ver" ]; then
+    hint=
+    [ -n "$suffix" ] && hint=" On Alpine: $MUSL_PACKAGES."
+    fail "the downloaded Node does not start on this system: $(printf '%s' "$started" | head -n 2 | tr '\n' ' ')$hint"
+  fi
   rm -rf "$DIR/node.new" "$DIR/node.old"
   # Moved next to the target first: a temporary folder may be on another file system.
   mv "$TMP/x/$name" "$DIR/node.new" || fail "cannot move Node into $DIR"

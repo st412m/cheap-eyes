@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { serverInstructions } from '../src/server.js';
 import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
 
 // Minimal JSON-RPC client over the server's stdio.
@@ -59,6 +60,11 @@ function setup() {
   return { base, root, state, env: isolatedEnv(path.join(base, 'home'), { CHEAP_EYES_CONFIG: file, CHEAP_EYES_STATE_DIR: state }) };
 }
 
+test('server instructions: stdio reads this computer, HTTP the server only; neither names a host', () => {
+  assert.equal(serverInstructions(), 'cheap-eyes over stdio: reads files on this computer, the one the client runs on. Paths name files here.');
+  assert.match(serverInstructions({ remote: true }), /^cheap-eyes over HTTP: reads files on the server only, not on the client's machine\./);
+});
+
 test('stdio server: three tools, stubs answer isError, id is validated, stdout stays JSON', async () => {
   const s = setup();
   const srv = startServer(s.env);
@@ -69,6 +75,8 @@ test('stdio server: three tools, stubs answer isError, id is validated, stdout s
       clientInfo: { name: 'test', version: '0' },
     });
     assert.equal(init.result.serverInfo.name, 'cheap-eyes');
+    // stdio: the agent is told the files are read on this computer; no host name.
+    assert.equal(init.result.instructions, 'cheap-eyes over stdio: reads files on this computer, the one the client runs on. Paths name files here.');
     srv.notify('notifications/initialized');
 
     const list = await srv.request('tools/list', {});

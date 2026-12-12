@@ -46,8 +46,18 @@ local install (see
 [troubleshooting](troubleshooting.md#a-remote-server-says-the-file-is-probably-on-your-machine)).
 For files on your computer, install cheap-eyes locally, with the
 [install scripts](#install-scripts), [by hand](#manual-install-without-scripts), with
-[`init`](#claude-code) or with the [Claude Desktop extension](#claude-desktop). A client
-can have both servers: give the remote one another name, such as `cheap-eyes-remote`.
+[`init`](#claude-code) or with the [Claude Desktop extension](#claude-desktop).
+
+A client can have both servers. When its `cheap-eyes` entry is a remote server, the
+install scripts keep it and add the local install as `cheap-eyes-local` (see step 5
+below). By hand, give the two entries any two names. Each server says where it reads
+files in the `instructions` of its MCP `initialize` answer, which clients pass to the
+agent:
+
+- stdio (local): *cheap-eyes over stdio: reads files on this computer, the one the client
+  runs on.*
+- HTTP (remote): *cheap-eyes over HTTP: reads files on the server only, not on the
+  client's machine.*
 
 ## Install scripts
 
@@ -92,12 +102,26 @@ What the OS shows for a downloaded launcher:
    - Otherwise it reads `https://nodejs.org/dist/index.json`, takes the newest LTS
      release built for this system, and downloads it: `win-x64` / `win-arm64` zip,
      `darwin-arm64` / `darwin-x64` tar.gz, `linux-x64` / `linux-arm64` tar.xz (tar.gz
-     without `xz`).
+     when neither `xz` nor `unxz` is there), `linux-x64-musl` on musl Linux.
    - It checks the download against `SHASUMS256.txt` of the same release and refuses
      it on a mismatch, before anything is unpacked. Then it puts it in
      `<install folder>/node`.
-   - Linux with musl libc (Alpine) stops with a message: install Node.js 22.21 or
-     newer from the system packages, or use the [Docker image](#docker).
+   - **musl Linux (Alpine).** The script tells musl from glibc this way:
+     - `getconf GNU_LIBC_VERSION` answers: glibc. musl's `getconf` does not know that
+       name. This check comes first, because a glibc system with the `musl` package
+       also has `/lib/ld-musl-*.so.1`.
+     - `ldd --version` names musl (on Alpine, `ldd` is the musl loader): musl.
+     - Neither answer, but `/lib/ld-musl-*.so.1` is there: musl.
+
+     On x64 it downloads the official `linux-x64-musl` build of the same LTS release.
+     The checksum check is the same as for glibc. That build needs `libstdc++.so.6`,
+     `libgcc_s.so.1` and `libatomic.so.1`, which a base Alpine does not have. The
+     script checks for them before downloading and stops with
+     `apk add libstdc++ libatomic` (libstdc++ brings libgcc). After unpacking it runs
+     the new Node once and refuses it if it does not start. nodejs.org has no musl build
+     for arm64, so on arm64 musl the script stops: install Node.js 22.21 or newer from
+     the system packages (Alpine 3.22 or newer: `apk add nodejs npm`), or use the
+     [Docker image](#docker). A Node.js 22.21 or newer on PATH is used on any libc.
    - Windows PowerShell 5.1 gets TLS 1.2 switched on for these downloads.
 3. **cheap-eyes from npm:** that Node's npm installs `cheap-eyes@latest` into the
    install folder, without optional packages. `CHEAP_EYES_INSTALL_SPEC` names another
@@ -129,7 +153,21 @@ What the OS shows for a downloaded launcher:
 
    An earlier `cheap-eyes` entry (such as `npx -y cheap-eyes` from `init`) is replaced.
    Its environment (the key, a proxy) and the folders after the package name are
-   carried over. A `cheap-eyes` entry that points to a remote server is left alone.
+   carried over.
+
+   **Next to a remote server.** When the client's `cheap-eyes` entry is a remote server
+   (a `url`, `serverUrl`, or a `type` of `http`, `sse` or `streamable…`), that entry is
+   left as it is and the local install is added as `cheap-eyes-local`: `claude mcp add
+   --scope user cheap-eyes-local -- …`, `codex mcp add cheap-eyes-local -- …`, a
+   `[mcp_servers.cheap-eyes-local]` table or a `"cheap-eyes-local"` key in the JSON
+   files. The summary says *registered as cheap-eyes-local* with a line that the remote
+   entry stays. A `cheap-eyes-local` entry that is not this install's (its first argument
+   is not in the install folder) is kept too, and the client is skipped with the reason.
+   When the remote `cheap-eyes` entry is gone, the next run registers as `cheap-eyes` and
+   removes this install's `cheap-eyes-local`. If a client's config file cannot be read
+   (Claude Code without `~/.claude.json`, say), the script only runs `mcp add`; it never
+   removes an entry it cannot see.
+
    No key is asked or written: the first tool call [signs you in](#sign-in-from-the-chat).
 6. **The summary:** it lists the Node.js used (path, version, downloaded or found), the
    install folder, the server command, and each client with registered, already
@@ -152,7 +190,9 @@ second run with nothing new changes no file.
 | macOS, Linux | `curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh \| sh -s -- --uninstall` |
 
 Uninstall removes only the client entries whose command points into the install
-folder, then the install folder. An entry someone else made stays, and so do the
+folder, under either name (`cheap-eyes` or `cheap-eyes-local`), then the install folder.
+A remote `cheap-eyes` entry is never touched; the summary lists it as kept. An entry
+someone else made stays, and so do the
 `.cheap-eyes.bak` copies. Without purge the state folder stays: results, the usage log,
 the picked models and the stored key. `purge` (`-Purge`, `--purge`) deletes it as well.
 A state folder of another name (`state_dir`) loses only the server's own files. The

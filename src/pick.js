@@ -321,7 +321,8 @@ export async function underPickLock(
         let holder = '';
         try {
           const info = JSON.parse(text);
-          holder = ` by process ${info.pid}${info.host ? ` on ${info.host}` : ''} since ${info.at}`;
+          // The host stays in the lock file: it is not sent to the client.
+          holder = ` by process ${info.pid} since ${info.at}`;
         } catch {
           // Content not readable: the lock is named without its holder.
         }

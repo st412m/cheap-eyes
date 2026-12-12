@@ -25,8 +25,36 @@ import { isolatedEnv, tmpDir, writeJson } from './helpers.js';
 
 const CLIENTS_JS = path.join(import.meta.dirname, '..', 'src', 'clients.js');
 
-// A sandbox: a home folder, an install folder with a package in it, fake client CLIs.
-function sandbox({ claude = false, codex = false } = {}) {
+// What the fake CLIs do with `mcp add` / `mcp remove` when they emulate the real ones:
+// edit ~/.claude.json or ~/.codex/config.toml, and refuse to add a name that is there.
+function emulate(home, command, args) {
+  const add = args[1] === 'add';
+  const cut = args.indexOf('--');
+  const name = add ? (command === 'codex' ? args[2] : args[cut - 1]) : args[args.length - 1];
+  const env = Object.fromEntries(args.slice(0, add ? cut : args.length).flatMap((a, k) => (args[k - 1] === '--env' ? [a.split('=')] : [])));
+  if (command === 'claude') {
+    const file = path.join(home, '.claude.json');
+    const data = fs.existsSync(file) ? JSON.parse(read(file)) : {};
+    const servers = data.mcpServers ?? {};
+    if (add && servers[name]) return 1;
+    if (!add && !servers[name]) return 1;
+    if (add) servers[name] = { type: 'stdio', command: args[cut + 1], args: args.slice(cut + 2), env };
+    else delete servers[name];
+    writeJson(file, { ...data, mcpServers: servers });
+    return 0;
+  }
+  const file = path.join(home, '.codex', 'config.toml');
+  const text = fs.existsSync(file) ? read(file) : '';
+  const there = tomlEntry(text, name).kind !== 'none';
+  if (add === there) return 1;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, add ? tomlSetEntry(text, args[cut + 1], args.slice(cut + 2), name) : tomlRemoveEntry(text, name));
+  return 0;
+}
+
+// A sandbox: a home folder, an install folder with a package in it, fake client CLIs
+// (with `emulated`, they edit their config files as the real ones do).
+function sandbox({ claude = false, codex = false, emulated = false } = {}) {
   const home = tmpDir();
   const dir = path.join(home, 'install');
   const entry = serverEntry(dir);
@@ -44,7 +72,8 @@ function sandbox({ claude = false, codex = false } = {}) {
     find: (name) => ((name === 'claude' && claude) || (name === 'codex' && codex) ? { kind: 'exe', file: name, command: name, prefix: [] } : null),
     run: (found, args) => {
       calls.push([found.command, ...args]);
-      return { code: exits[args[1]] ?? 0, out: '' };
+      if (exits[args[1]]) return { code: exits[args[1]], out: '' };
+      return { code: emulated ? emulate(home, found.command, args) : 0, out: '' };
     },
   };
   return { home, dir, entry, node, sys, calls, exits };
@@ -156,7 +185,7 @@ test('register: Cursor and the Codex file get absolute entries with backups; unr
   assert.match(u.lines.join('\n'), /State folder kept: /);
 });
 
-test('register: an earlier hand-made entry is replaced, its env and folders kept; a remote one is left alone', () => {
+test('register: an earlier hand-made entry is replaced, its env and folders kept; next to a remote one it is cheap-eyes-local', () => {
   const s = sandbox();
   const cursor = writeJson(path.join(s.home, '.cursor', 'mcp.json'), { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'cheap-eyes', '/notes'], env: { HTTPS_PROXY: 'http://p:1' }, disabled: false } } });
   const r = register({ dir: s.dir, node: s.node, sys: s.sys });
@@ -164,12 +193,29 @@ test('register: an earlier hand-made entry is replaced, its env and folders kept
   assert.deepEqual(JSON.parse(read(cursor)).mcpServers['cheap-eyes'], { command: s.node, args: [s.entry, '/notes'], env: { HTTPS_PROXY: 'http://p:1' }, disabled: false });
   assert.doesNotMatch(r.lines.join('\n'), /http:\/\/p:1/);
 
-  writeJson(cursor, { mcpServers: { 'cheap-eyes': { url: 'https://example.com/private_x/mcp' } } });
-  const before = read(cursor);
+  // A remote cheap-eyes: the local install goes next to it as cheap-eyes-local.
+  const remote = { url: 'https://example.com/private_x/mcp' };
+  writeJson(cursor, { mcpServers: { 'cheap-eyes': remote } });
   const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
-  assert.match(r2.lines.join('\n'), /Cursor: skipped: .*remote server; kept/);
+  assert.match(r2.lines.join('\n'), /Cursor: registered as cheap-eyes-local in .*mcp\.json\n {4}the cheap-eyes entry is a remote server and stays as it is; files on this computer go through cheap-eyes-local/);
+  assert.deepEqual(JSON.parse(read(cursor)).mcpServers, { 'cheap-eyes': remote, 'cheap-eyes-local': { command: s.node, args: [s.entry] } });
+
+  // The remote entry gone: the next run takes the name cheap-eyes and drops cheap-eyes-local.
+  writeJson(cursor, { mcpServers: { 'cheap-eyes-local': { command: s.node, args: [s.entry] } } });
+  const r3 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r3.lines.join('\n'), /Cursor: registered in .*\n.*removed this install's cheap-eyes-local entry/);
+  assert.deepEqual(JSON.parse(read(cursor)).mcpServers, { 'cheap-eyes': { command: s.node, args: [s.entry] } });
+
+  // A cheap-eyes-local of someone else next to the remote one: both kept, nothing written.
+  writeJson(cursor, { mcpServers: { 'cheap-eyes': remote, 'cheap-eyes-local': { command: 'npx', args: ['-y', 'cheap-eyes'] } } });
+  const before = read(cursor);
+  const r4 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r4.lines.join('\n'), /Cursor: skipped: .*its cheap-eyes entry is a remote server and its cheap-eyes-local entry is not this install's \(npx\); both kept/);
   assert.equal(read(cursor), before);
-  assert.match(r2.lines.join('\n'), /No client was registered\. Add this to the MCP settings/);
+  assert.match(r4.lines.join('\n'), /No client was registered\. Add this to the MCP settings/);
+  const u = unregister({ dir: s.dir, sys: s.sys });
+  assert.equal(read(cursor), before);
+  assert.match(u.lines.join('\n'), /Cursor: kept: .*its cheap-eyes entry is a remote server \(https:\/\/example\.com\/private_x\/mcp\); its cheap-eyes-local entry is not this install's \(npx\)/);
 });
 
 test('register: Claude Code and Codex through their CLIs; the env of an earlier entry is passed on, never shown', () => {
@@ -183,11 +229,11 @@ test('register: Claude Code and Codex through their CLIs; the env of an earlier 
     ['codex', 'mcp', 'add', 'cheap-eyes', '--', s.node, s.entry],
   ]);
   const text = r.lines.join('\n');
-  assert.match(text, /Claude Code: registered user scope, through `claude mcp add`/);
+  assert.match(text, /Claude Code: registered in user scope, through `claude mcp add`/);
   assert.match(text, /its environment kept: CHEAP_EYES_OPENROUTER_KEY/);
   assert.doesNotMatch(text, /sk-or-v1-secret/);
 
-  // Identical entry: no call. Without a config file the add runs; a failed add is retried after a remove.
+  // Identical entry: no call. Without a config file the add runs; a failed add removes nothing.
   writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'stdio', command: s.node, args: [s.entry], env: {} } } });
   s.calls.length = 0;
   fs.mkdirSync(path.join(s.home, '.codex'));
@@ -200,17 +246,19 @@ test('register: Claude Code and Codex through their CLIs; the env of an earlier 
   fs.rmSync(path.join(s.home, '.claude.json'));
   s.exits.add = 1;
   const r3 = register({ dir: s.dir, node: s.node, sys: s.sys });
-  assert.deepEqual(s.calls.map((c) => c.slice(0, 3)), [['claude', 'mcp', 'add'], ['claude', 'mcp', 'remove'], ['claude', 'mcp', 'add']]);
+  assert.deepEqual(s.calls.map((c) => c.slice(0, 3)), [['claude', 'mcp', 'add']]);
   assert.equal(r3.code, 1);
-  assert.match(r3.lines.join('\n'), /Claude Code: FAILED: claude mcp add exited with 1/);
+  assert.match(r3.lines.join('\n'), /Claude Code: FAILED: claude mcp add exited with 1: no output; if a cheap-eyes entry is there already, it was left alone: remove it with `claude mcp remove --scope user cheap-eyes` if it is an old local one/);
 });
 
-test('register: a remote cheap-eyes in Claude Code is kept; a Windows shim that needs a shell is not run', () => {
+test('register: a foreign cheap-eyes-local next to a remote cheap-eyes in Claude Code is kept; a Windows shim that needs a shell is not run', () => {
   const s = sandbox({ claude: true });
-  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'http', url: 'https://example.com/private_x/mcp' } } });
+  writeJson(path.join(s.home, '.claude.json'), { mcpServers: { 'cheap-eyes': { type: 'http', url: 'https://example.com/private_x/mcp' }, 'cheap-eyes-local': { type: 'stdio', command: '/elsewhere/node', args: ['/elsewhere/cli.js'] } } });
   const r = register({ dir: s.dir, node: s.node, sys: s.sys });
   assert.deepEqual(s.calls, []);
-  assert.match(r.lines.join('\n'), /Claude Code: skipped: its cheap-eyes entry is a remote server; kept/);
+  assert.match(r.lines.join('\n'), /Claude Code: skipped: its cheap-eyes entry is a remote server and its cheap-eyes-local entry is not this install's \(\/elsewhere\/node\); both kept/);
+  unregister({ dir: s.dir, sys: s.sys });
+  assert.deepEqual(s.calls, []);
 
   fs.rmSync(path.join(s.home, '.claude.json'));
   s.sys.find = (name) => (name === 'claude' ? { kind: 'shim-unknown', file: 'C:\\x\\claude.cmd' } : null);
@@ -218,6 +266,84 @@ test('register: a remote cheap-eyes in Claude Code is kept; a Windows shim that 
   assert.deepEqual(s.calls, []);
   assert.match(r2.lines.join('\n'), /Claude Code: skipped: C:\\x\\claude\.cmd cannot be run without a shell; run this yourself: claude mcp add/);
 });
+
+// Each kind of client with a remote cheap-eyes entry: how to set it up and read it back.
+const SIDE_BY_SIDE_KINDS = {
+  'Claude Code (CLI)': {
+    label: 'Claude Code',
+    opts: { claude: true },
+    file: (s) => path.join(s.home, '.claude.json'),
+    setup: (s, file) => writeJson(file, { mcpServers: { 'cheap-eyes': { type: 'http', url: 'https://example.com/private_x/mcp' }, other: { command: 'x' } } }),
+    entries: (file) => JSON.parse(read(file)).mcpServers,
+    local: (s) => ({ type: 'stdio', command: s.node, args: [s.entry], env: {} }),
+  },
+  'Codex (CLI)': {
+    label: 'Codex',
+    opts: { codex: true },
+    file: (s) => path.join(s.home, '.codex', 'config.toml'),
+    setup: (s, file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'model = "o3"\n\n[mcp_servers.cheap-eyes]\nurl = "https://example.com/private_x/mcp"\n');
+    },
+    entries: (file) => Object.fromEntries(['cheap-eyes', 'cheap-eyes-local'].map((n) => [n, tomlEntry(read(file), n).entry]).filter(([, e]) => e)),
+    local: (s) => ({ env: {}, command: s.node, args: [s.entry] }),
+  },
+  'Claude Desktop (JSON)': {
+    label: 'Claude Desktop',
+    file: (s) => path.join(desktopDir(s.sys), 'claude_desktop_config.json'),
+    setup: (s, file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(path.join(path.dirname(file), 'Local State'), '{}');
+      writeJson(file, { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'mcp-remote', 'https://example.com/private_x/mcp'], type: 'http', url: 'https://example.com/private_x/mcp' } } });
+    },
+    entries: (file) => JSON.parse(read(file)).mcpServers,
+    local: (s) => ({ command: s.node, args: [s.entry] }),
+  },
+  'Cursor (JSON)': {
+    label: 'Cursor',
+    file: (s) => path.join(s.home, '.cursor', 'mcp.json'),
+    setup: (s, file) => writeJson(file, { mcpServers: { 'cheap-eyes': { url: 'https://example.com/private_x/mcp', headers: { A: 'b' } } } }),
+    entries: (file) => JSON.parse(read(file)).mcpServers,
+    local: (s) => ({ command: s.node, args: [s.entry] }),
+  },
+};
+SIDE_BY_SIDE_KINDS['Codex (file)'] = { ...SIDE_BY_SIDE_KINDS['Codex (CLI)'], opts: {} };
+
+for (const [kind, k] of Object.entries(SIDE_BY_SIDE_KINDS)) {
+  test(`side by side, ${kind}: a remote cheap-eyes stays, the local install is added as cheap-eyes-local; a re-run changes nothing; uninstall leaves the remote`, () => {
+    const s = sandbox({ ...k.opts, emulated: true });
+    const file = k.file(s);
+    k.setup(s, file);
+    const original = read(file);
+    const remote = k.entries(file)['cheap-eyes'];
+    const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+    const text = r.lines.join('\n');
+    assert.equal(r.code, 0, text);
+    assert.match(text, new RegExp(`\\n  ${k.label}: registered as cheap-eyes-local\\b.*\\n {4}the cheap-eyes entry is a remote server and stays as it is; files on this computer go through cheap-eyes-local\\n`));
+    const after = k.entries(file);
+    assert.deepEqual(after['cheap-eyes'], remote, 'the remote entry is untouched');
+    assert.deepEqual(after['cheap-eyes-local'], k.local(s));
+    assert.ok(path.isAbsolute(after['cheap-eyes-local'].command) && path.isAbsolute(after['cheap-eyes-local'].args[0]));
+    assert.ok(!s.calls.some((c) => c.includes('remove')), 'no remove through the CLI');
+
+    const written = read(file);
+    s.calls.length = 0;
+    const again = register({ dir: s.dir, node: s.node, sys: s.sys });
+    assert.match(again.lines.join('\n'), new RegExp(`\\n  ${k.label}: already registered as cheap-eyes-local, nothing changed\\n {4}the cheap-eyes entry is a remote server`));
+    assert.equal(read(file), written);
+    assert.deepEqual(s.calls, []);
+
+    const u = unregister({ dir: s.dir, sys: s.sys });
+    const utext = u.lines.join('\n');
+    assert.equal(u.code, 0, utext);
+    assert.match(utext, new RegExp(`\\n  ${k.label}: removed cheap-eyes-local \\S.*\\n {4}kept: its cheap-eyes entry is a remote server`));
+    const left = k.entries(file);
+    assert.deepEqual(left['cheap-eyes'], remote);
+    assert.equal(left['cheap-eyes-local'], undefined);
+    if (file.endsWith('.toml')) assert.equal(read(file), original, 'config.toml back byte for byte');
+    else assert.deepEqual(JSON.parse(read(file)), JSON.parse(original));
+  });
+}
 
 test('Claude Desktop: registered only in the data folder in use, and never when the cheap-eyes extension is installed', () => {
   const s = sandbox();
