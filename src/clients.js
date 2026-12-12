@@ -34,7 +34,9 @@ export const RECORD_FILE = 'install.json';
 const RELEASES = 'https://github.com/st412m/cheap-eyes/releases/latest';
 // The extension of a version, as the release attaches it (.github/workflows/mcpb.yml).
 export const mcpbUrl = (version = '<version>') => `https://github.com/st412m/cheap-eyes/releases/download/v${version}/cheap-eyes-${version}.mcpb`;
-export const DESKTOP_SKIP = (version) => `install the cheap-eyes extension (.mcpb) instead \u2014 ${mcpbUrl(version)} (any version: ${RELEASES})`;
+// Where Claude Desktop installs an extension (ASCII: printed on consoles).
+export const DESKTOP_INSTALL = 'Settings -> Desktop app -> Extensions: drag the .mcpb file into that window, or Advanced settings -> install from file';
+export const DESKTOP_SKIP = (version) => `install the cheap-eyes extension (.mcpb) instead - ${mcpbUrl(version)} (any version: ${RELEASES}); ${DESKTOP_INSTALL}`;
 // What the server keeps in a state folder (src/config.js, run.js, usage.js, export.js,
 // pick.js, token.js, signin.js).
 const STATE_ENTRIES = ['results', 'probe', 'usage.jsonl', 'exports.jsonl', 'models.json', 'token', KEY_FILE];
@@ -853,7 +855,7 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
   lines.push(
     '',
     'Next: restart the client, then ask it to use cheap-eyes. With no OpenRouter key yet, the first call shows a sign-in link.',
-    `Claude Desktop: install the extension instead (Settings > Extensions, drag the .mcpb file into the window): ${mcpbUrl(version)}`,
+    `Claude Desktop: install the extension instead (${DESKTOP_INSTALL}): ${mcpbUrl(version)}`,
     `Other cheap-eyes commands (login, set, check-config) run as: ${shownPath(launcher, sys.platform)} <command>`,
     `For example a proxy for OpenRouter, where it refuses your network: ${shownPath(launcher, sys.platform)} set https_proxy http://host:port`,
   );

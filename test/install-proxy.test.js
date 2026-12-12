@@ -1,7 +1,8 @@
 // Fake proxy logins only. scan-secrets:allow-file
 // The proxy flag of the install scripts: -Proxy (install.ps1) and --proxy (install.sh)
 // write https_proxy through the installed command; a bad URL, or one with uninstall, is
-// refused before anything is installed, without echoing it. Offline: the package the
+// refused before anything is installed, without echoing it. -ReadRoots / --read-roots
+// add folders with `set read_roots --add`, as absolute paths. Offline: the package the
 // scripts install is a stand-in packed here (its clients.js writes the launcher, its
 // cli.js notes its arguments), installed by the npm next to this Node from the local
 // tarball; home folders point into a temporary folder. Fake proxies only.
@@ -134,6 +135,44 @@ test('install scripts: a bad proxy URL, a flag without a URL, or a proxy with un
     assert.notEqual(r.status, 0, `${args.join(' ')}: ${r.out}`);
     assert.match(r.out, re);
     assert.ok(!r.out.includes('FAKE-pass') && !r.out.includes('p%40ss'), r.out);
+  }
+  assert.equal(fs.existsSync(installDir(box)), false, 'nothing was installed');
+});
+
+test('install scripts: the read-roots flag runs `set read_roots --add <dir>...` with absolute folders, after the proxy', { skip, timeout: 240e3 }, () => {
+  const box = tmpDir('cheap-eyes-inst-');
+  const tgz = standInTarball(box);
+  const spaced = path.join(box, 'my notes');
+  const args = WIN ? ['-Proxy', FAKE_PROXY, '-ReadRoots', `logs,${spaced}`] : ['--proxy', FAKE_PROXY, '--read-roots', 'logs', '--read-roots', spaced];
+  const r = runScript(box, args, { CHEAP_EYES_INSTALL_SPEC: tgz });
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Folders to read: .*cheap-eyes(\.cmd)? set read_roots --add /);
+  const dir = installDir(box);
+  const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(calls.map((c) => c.argv), [
+    ['set', 'https_proxy', FAKE_PROXY],
+    ['set', 'read_roots', '--add', path.join(box, 'logs'), spaced],
+  ]);
+  assert.equal(fs.realpathSync.native(calls[1].cwd), fs.realpathSync.native(dir));
+});
+
+test('install scripts: -ReadRoots / --read-roots without a folder, or with uninstall, are refused before anything is installed', { skip: !(canPs || canSh) && 'needs powershell (Windows) or sh', timeout: 120e3 }, () => {
+  const box = tmpDir('cheap-eyes-inst-');
+  const cases = WIN
+    ? [
+        [['read-roots'], /-ReadRoots needs a folder/],
+        [['-ReadRoots', ' , '], /-ReadRoots needs a folder/],
+        [['-ReadRoots', 'C:\\x', '-Uninstall'], /-ReadRoots goes with an install, not with -Uninstall/],
+      ]
+    : [
+        [['--read-roots'], /--read-roots needs a folder/],
+        [['--read-roots='], /--read-roots needs a folder/],
+        [['--read-roots', '/x', '--uninstall'], /--read-roots goes with an install, not with --uninstall/],
+      ];
+  for (const [args, re] of cases) {
+    const r = runScript(box, args, { CHEAP_EYES_INSTALL_SPEC: path.join(box, 'none.tgz') });
+    assert.notEqual(r.status, 0, `${args.join(' ')}: ${r.out}`);
+    assert.match(r.out, re);
   }
   assert.equal(fs.existsSync(installDir(box)), false, 'nothing was installed');
 });

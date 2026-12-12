@@ -13,6 +13,11 @@ import http from 'node:http';
 
 export const AUTH_URL = 'https://openrouter.ai/auth';
 export const KEY_LABEL = 'cheap-eyes';
+// A key made by this sign-in has no spending limit, and OpenRouter's PKCE flow cannot set
+// one (the auth URL takes callback_url, code_challenge(_method), key_label, workspace ids
+// and state; POST /auth/keys takes code, code_verifier, code_challenge_method only).
+// Said after every sign-in, and by eyes_stats while the key's limit is null.
+export const NO_LIMIT_LINE = `this key has no spending limit: set one at openrouter.ai -> Keys -> ${KEY_LABEL} (it is the real ceiling)`;
 export const CALLBACK_PATH = '/callback';
 export const PKCE_TIMEOUT_MS = 5 * 60e3;
 // How long the browser's page waits for the code exchange before it says "still finishing".
@@ -62,7 +67,7 @@ const PAGE = (title, text) =>
  */
 export function answerPage(result, backTo) {
   if (!result) return PAGE('Still finishing', `cheap-eyes is still finishing the sign-in: check ${backTo}.`);
-  if (result.ok) return PAGE(`Signed in \u2014 ${result.what ?? 'key stored'}`, `You can close this tab and go back to ${backTo}.`);
+  if (result.ok) return PAGE(`Signed in \u2014 ${result.what ?? 'key stored'}`, `You can close this tab and go back to ${backTo}. Note: ${NO_LIMIT_LINE}.`);
   return PAGE('Sign-in failed', `Sign-in failed: ${result.reason}; go back to ${backTo}.`);
 }
 

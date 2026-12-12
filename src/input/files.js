@@ -3,7 +3,7 @@
 // binary or oversized files are skipped and reported, never silently.
 import fs from 'node:fs/promises';
 import ignore from 'ignore';
-import { rootsAction, rootsInForce } from '../actions.js';
+import { ROOTS_BOUNDARY, rootsAction, rootsInForce } from '../actions.js';
 import { InputError } from '../errors.js';
 import { isAbsoluteStrict, isInside, pathApi } from '../paths.js';
 import { maskedUrl, parseUrlEntry, SCHEME_RE, URL_RE, urlName } from './url.js';
@@ -201,14 +201,16 @@ export async function expandFiles(entries, { config, platform = process.platform
     }
   };
 
-  // A path outside every root: the roots in force and how to add one.
-  const action = rootsHint ?? rootsAction();
-  const ifOnClient = remote ? `. If the file is on your computer, not on this server: ${REMOTE_ONLY}` : '';
-  const onClient = (what) => new InputError(`${what} — the file is probably on your machine: ${REMOTE_ONLY}`, { reason: 'not on this server' });
-  const guardRoot = (p) => {
+  // A path outside every root: the roots in force and how to add its folder; a local
+  // server also tells the agent that the boundary is the user's to move.
+  const action = (dir) => (typeof rootsHint === 'function' ? rootsHint(dir) : (rootsHint ?? rootsAction({}, undefined, dir, { platform })));
+  const ifOnClient = remote ? `. If the file is on your computer, not on this server: ${REMOTE_ONLY}` : `. ${ROOTS_BOUNDARY}`;
+  const onClient = (what) => new InputError(`${what} - the file is probably on your machine: ${REMOTE_ONLY}`, { reason: 'not on this server' });
+  // `folder`: the folder to add for `p` (the folder of a file, the base of a glob).
+  const guardRoot = (p, folder = api.dirname(p)) => {
     const root = lexicalRoot(p, roots, platform);
-    if (!root && config.read_roots.length === 0) throw new InputError(`no read roots: file paths are refused (${p}); URLs work. To add one: ${action}${ifOnClient}`);
-    if (!root) throw new InputError(`outside read roots: ${p}; read roots: ${rootsInForce(config.read_roots)}. To add one: ${action}${ifOnClient}`);
+    if (!root && config.read_roots.length === 0) throw new InputError(`no read roots: file paths are refused (${p}); URLs work. To add its folder: ${action(folder)}${ifOnClient}`);
+    if (!root) throw new InputError(`outside read roots: ${p}; read roots: ${rootsInForce(config.read_roots)}. To add its folder: ${action(folder)}${ifOnClient}`);
     if (root.kind === 'missing') throw new InputError(`read root missing: ${root.given} (${root.error}); refused: ${p}`);
     return root;
   };
@@ -265,7 +267,7 @@ export async function expandFiles(entries, { config, platform = process.platform
     const { dir, pattern } = splitGlob(p, platform);
     if (pattern === null) throw remote ? onClient(`file not found on this server: ${p}`) : new InputError(`file not found: ${p}`);
     if (range) throw new InputError(`a line range is not allowed on a glob: ${raw}`);
-    const lexRoot = guardRoot(dir);
+    const lexRoot = guardRoot(dir, dir);
     if (lexRoot.kind !== 'dir') throw new InputError(`glob must start inside a read root directory: ${p}`);
     let cwd;
     try {

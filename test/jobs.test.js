@@ -96,7 +96,7 @@ test('empty output with finish_reason length: a hint in the header and in check.
   const f = write(path.join(s.root, 'a.md'), 'alpha\n');
   const r = await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mockFetch(() => chatOk('', { finish: 'length' }))));
   const hint = emptyOutputHint(1);
-  assert.equal(hint, 'chunk 1: empty output, max_completion_tokens spent on reasoning — set params.reasoning.effort "none" for this alias or raise max_tokens');
+  assert.equal(hint, 'chunk 1: empty output, max_completion_tokens spent on reasoning - set params.reasoning.effort "none" for this alias or raise max_tokens');
   assert.ok(r.header.includes(hint), r.header);
   const check = await readCheck(s.ctx.resultsDir, r.id);
   assert.equal(check.chunks[0].hint, hint);
@@ -130,7 +130,7 @@ test('cancel: aborts a running job; finished chunks are kept and the job is save
   const job = running.get(r.id);
   while (job.progress.done < 1) await new Promise((res) => setTimeout(res, 5));
   const out = await eyesResult({ id: r.id, cancel: true }, s.ctx);
-  assert.match(out, /^status: cancelled\nerror: cancelled\neyes_run result: \S+ — CANCELLED/);
+  assert.match(out, /^status: cancelled\nerror: cancelled\neyes_run result: \S+ - CANCELLED/);
   const check = await readCheck(s.ctx.resultsDir, r.id);
   assert.equal(check.status, 'cancelled');
   assert.equal(check.chunks.filter((c) => c.status === 'done').length, 1);

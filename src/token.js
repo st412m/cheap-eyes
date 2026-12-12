@@ -2,9 +2,9 @@
 //
 // Order: --token-file, env CHEAP_EYES_HTTP_TOKEN, <state_dir>/token, else a new one is
 // generated and saved there. Never from the settings file or the command line. A
-// generated token is 32 random bytes as 64 hex characters, saved with mode 0600
-// through a temporary file and a rename. On Windows the mode has no effect; the file
-// is protected by the access rights of the user profile that holds the state folder.
+// generated token is 32 random bytes as 64 hex characters, saved through a temporary
+// file and a rename, readable by this user only (src/file-access.js: mode 0600 on POSIX;
+// on Windows no inherited access, full control for this user and SYSTEM).
 //
 // The token itself is printed only by `cheap-eyes token` and once at generation
 // (cli.js); no message of this module carries it.
@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { envValue } from './config.js';
+import { writeSecretFile } from './file-access.js';
 import { TokenError, validateToken } from './http.js';
 
 export const TOKEN_FILE = 'token';
@@ -37,20 +38,9 @@ export function readStored(stateDir) {
 }
 
 function writeStored(stateDir, token) {
-  fs.mkdirSync(stateDir, { recursive: true });
-  const file = tokenPath(stateDir);
-  const tmp = path.join(stateDir, `.token.tmp-${process.pid}-${Date.now()}`);
-  fs.writeFileSync(tmp, token + '\n', { mode: 0o600, flag: 'wx' });
-  try {
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // Already gone.
-    }
-    throw e;
-  }
+  // Readable by this user only (src/file-access.js), as the stored key.
+  const { file, access } = writeSecretFile(tokenPath(stateDir), token + '\n');
+  if (!access.ok) console.error(`cheap-eyes: ${file} is stored, but its access could not be limited to this user: ${access.error} (see cheap-eyes check-config)`);
   return file;
 }
 

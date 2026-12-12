@@ -623,9 +623,9 @@ test('a 404 for the max price on every id: the refusal names each id with what O
 test('with the pin in use, refusals add how to pick again', async () => {
   const s = setup();
   writePin(s, { ids: ['p/two', 'p/three'] });
-  await refused(eyesRun(job(s), s.ctx, deps(s, mockFetch({ job: MAX_PRICE_404 }))), /p\/three: no ZDR endpoint within the price cap .* — to pick again: run `cheap-eyes models --pick`/);
+  await refused(eyesRun(job(s), s.ctx, deps(s, mockFetch({ job: MAX_PRICE_404 }))), /p\/three: no ZDR endpoint within the price cap .* - to pick again: run `cheap-eyes models --pick`/);
   const e = noUsableModel('auto', [{ id: 'p/two', ok: false, reason: 'context too small' }], [], 'to pick again: run `cheap-eyes models --pick`');
-  assert.equal(e.message, 'no usable model for auto: p/two: context too small — to pick again: run `cheap-eyes models --pick`');
+  assert.equal(e.message, 'no usable model for auto: p/two: context too small - to pick again: run `cheap-eyes models --pick`');
 });
 
 // ---- showing the pin ----

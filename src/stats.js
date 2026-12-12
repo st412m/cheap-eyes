@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { noKeyText, rootsAction, runtimeLine } from './actions.js';
 import { maxFileBytesNote } from './config.js';
-import { chatSignInAllowed, keyFor, keySourceText, refusedKeyText, signInText, takeSignInFailure } from './signin.js';
+import { chatSignInAllowed, keyFor, keySourceText, NO_LIMIT_LINE, refusedKeyText, signInText, takeSignInFailure, takeSignInNotice } from './signin.js';
 import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTime, readPin } from './pick.js';
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
@@ -103,7 +103,9 @@ export async function eyesStats(args, ctx, deps = {}) {
   const chat = chatSignInAllowed(ctx);
   const failure = chat ? takeSignInFailure(stateDir) : null;
   if (failure) lines.push(failure);
-  if (config.read_roots.length === 0) lines.push(`missing: read roots — file paths are refused, URLs work; to add one: ${rootsAction(ctx)}`);
+  const notice = chat ? takeSignInNotice(stateDir) : null;
+  if (notice) lines.push(notice);
+  if (config.read_roots.length === 0) lines.push(`missing: read roots - file paths are refused, URLs work; to add one: ${rootsAction(ctx)}`);
   if (!key) lines.push(`missing: ${chat ? await signInText(ctx, deps, { failure: null }) : noKeyText()}`);
   lines.push(...scopeLines(`today (UTC ${today})`, agg.today));
   lines.push(...scopeLines('all time', agg.all));
@@ -124,6 +126,9 @@ export async function eyesStats(args, ctx, deps = {}) {
     try {
       const k = await or.keyInfo();
       lines.push(`key: limit ${k.limit === null ? 'none' : `$${k.limit}`}, remaining ${k.limit_remaining === null ? '-' : `$${k.limit_remaining}`}, reset ${k.limit_reset ?? '-'}, usage today (UTC) $${k.usage_daily ?? '-'}`);
+      // The key of the sign-in is labelled cheap-eyes on openrouter.ai; a key from the
+      // environment may carry any label.
+      if (k.limit === null && !notice) lines.push(keyInfo.source === 'file' ? NO_LIMIT_LINE : 'this key has no spending limit: set one at openrouter.ai -> Keys (it is the real ceiling)');
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       if (e.status === 401 && keyInfo.source === 'file') lines.push(`key: ${await refusedKeyText(ctx, deps, e.message)}`);

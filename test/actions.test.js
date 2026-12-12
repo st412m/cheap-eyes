@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { configErrorAction, rootsAction, settingAction } from '../src/actions.js';
+import { configErrorAction, rootsAction, settingAction, shellWord } from '../src/actions.js';
 import { ConfigError, parseConfig } from '../src/config.js';
 import { expandFiles } from '../src/input/files.js';
 import { eyesStats } from '../src/stats.js';
@@ -25,9 +25,18 @@ test('rootsAction: UI, env with its separator, arguments, refused default, plain
   assert.match(rootsAction({ sources: { read_roots: 'arguments' } }), /arguments the client starts cheap-eyes with/);
   assert.match(
     rootsAction({ sources: { read_roots: 'none' }, defaultRoot: { path: null, candidate: '/home/u', reason: 'it is the home directory' } }),
-    /^the project folder \/home\/u is not used as a default \(it is the home directory\): open the client in a project folder, or run `cheap-eyes set read_roots <dir>\.\.\.`/,
+    /^the project folder \/home\/u is not used as a default \(it is the home directory\): open the client in a project folder, or run `cheap-eyes set read_roots --add <dir>`/,
   );
-  assert.match(rootsAction(), /^run `cheap-eyes set read_roots <dir>\.\.\.` \(the whole list, one folder per argument\) and restart the server$/);
+  assert.match(rootsAction(), /^run `cheap-eyes set read_roots --add <dir>` and restart the server \(over stdio: restart the client\)$/);
+  // The folder of the refused file, quoted when needed; the launcher of an installer install.
+  const launcher = '& "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\cheap-eyes.cmd"';
+  assert.equal(
+    rootsAction({}, ';', 'C:\\Users\\me\\My Logs', { command: launcher, platform: 'win32' }),
+    'run `& "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\cheap-eyes.cmd" set read_roots --add "C:\\Users\\me\\My Logs"` and restart the server (over stdio: restart the client)',
+  );
+  assert.equal(rootsAction({}, ':', "/home/me/it's", { platform: 'linux' }), "run `cheap-eyes set read_roots --add '/home/me/it'\\''s'` and restart the server (over stdio: restart the client)");
+  assert.equal(rootsAction({ settingsUi: 'the extension settings in Claude Desktop' }, ';', 'C:\\tmp'), 'add the folder C:\\tmp to read_roots in the extension settings in Claude Desktop');
+  assert.match(rootsAction({ settingsUi: 'the environment of the container' }, ':', '/tmp'), /^mount a folder of the host under \/input /);
 });
 
 test('configErrorAction: missing file, variable, UI, JSON, invalid fields', () => {
@@ -45,13 +54,16 @@ test('path refusals: no read roots, and outside the roots with the roots in forc
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(d, 'x.md'), 'x\n');
   const none = parseConfig({ read_roots: [] });
-  await assert.rejects(expandFiles([path.join(d, 'x.md')], { config: none }), /no read roots: file paths are refused \(.*x\.md\); URLs work\. To add one: run `cheap-eyes set read_roots/);
+  await assert.rejects(expandFiles([path.join(d, 'x.md')], { config: none }), /no read roots: file paths are refused \(.*x\.md\); URLs work\. To add its folder: run `cheap-eyes set read_roots --add .*` and restart the server \(over stdio: restart the client\)\. Ask the user to add the folder; do not copy the file elsewhere to get around this\.$/);
   await assert.rejects(expandFiles([path.join(d, '*.md')], { config: none }), /no read roots: file paths are refused/);
+  // The folder named is the file's (or the glob's base), as one shell word.
+  await assert.rejects(expandFiles([path.join(d, 'x.md')], { config: none }), (e) => e.message.includes(`set read_roots --add ${shellWord(d)}\``));
+  await assert.rejects(expandFiles([path.join(d, 'sub dir', '*.md')], { config: none }), (e) => e.message.includes(`set read_roots --add ${shellWord(path.join(d, 'sub dir'))}\``));
   const some = parseConfig({ read_roots: [root] });
   await assert.rejects(
     expandFiles([path.join(d, 'x.md')], { config: some, rootsHint: 'add a folder to read_roots in the app options in Home Assistant' }),
     (e) => {
-      assert.ok(e.message.includes(`outside read roots: ${path.join(d, 'x.md')}; read roots: ${root}. To add one: add a folder to read_roots in the app options in Home Assistant`), e.message);
+      assert.ok(e.message.includes(`outside read roots: ${path.join(d, 'x.md')}; read roots: ${root}. To add its folder: add a folder to read_roots in the app options in Home Assistant. Ask the user to add the folder; do not copy the file elsewhere to get around this.`), e.message);
       return true;
     },
   );
@@ -65,7 +77,7 @@ test('eyes_stats: the first lines say what is missing, each with the action', as
   };
   const out = (await eyesStats({}, ctx, { key: null, fetch: deny })).split('\n');
   assert.equal(out[0], 'eyes_stats');
-  assert.match(out[1], /^missing: read roots — file paths are refused, URLs work; to add one: run `cheap-eyes set read_roots/);
+  assert.match(out[1], /^missing: read roots - file paths are refused, URLs work; to add one: run `cheap-eyes set read_roots --add <dir>`/);
   assert.match(out[2], /^missing: OpenRouter key is not set/);
   const full = { ...ctx, config: parseConfig({ read_roots: [d] }) };
   const ok = (await eyesStats({}, full, { key: 'FAKE-key-not-real', fetch: deny })).split('\n');

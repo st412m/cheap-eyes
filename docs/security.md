@@ -126,11 +126,40 @@ unusual shape can pass. Add `mask.extra_patterns` for yours, and audit with `dry
 ## Key storage
 
 Only a finished OpenRouter sign-in writes the key: from the chat on a local (stdio)
-server, or `cheap-eyes login`. It goes to `<state_dir>/openrouter-key`, one line, written
-with mode 0600 through a temporary file and a rename (the same as the HTTP token). On
-Windows the mode has no effect; the file is protected by the access rights of the user
-profile that holds the state folder (`%LOCALAPPDATA%\cheap-eyes`). Anyone who can read
-that file can spend on the key up to its OpenRouter limit: give it one.
+server, or `cheap-eyes login`. It goes to `<state_dir>/openrouter-key`, one line, through
+a temporary file and a rename. The HTTP token file (`<state_dir>/token`) is written the
+same way. Who can open the two files:
+
+- **macOS and Linux:** the file is created with mode 0600: read and write for your user
+  only.
+- **Windows:** the mode has no effect, and a new file inherits the access list of its
+  folder. `%LOCALAPPDATA%` can be open to other accounts (Codex adds
+  `CodexSandboxUsers` with read access there, so its sandboxed commands could read the
+  key). So cheap-eyes runs this on the still-empty temporary file, before it writes the
+  secret into it:
+
+  ```text
+  icacls <file> /inheritance:r /grant:r *<your SID>:F *S-1-5-18:F
+  ```
+
+  Inheritance is off, and only your user and SYSTEM get full control. Both are named by
+  SID, because account names are localized (SYSTEM is `NT AUTHORITY\СИСТЕМА` on a
+  Russian Windows). Your SID comes from `whoami /user`, and `S-1-5-18` is SYSTEM on
+  every Windows. The Administrators group gets no entry; an administrator can still take
+  ownership of the file. The rename keeps this access list.
+- **When that fails** (icacls or whoami missing or refusing, a file system without access
+  lists), the file is still written. The server or command logs the failure to stderr,
+  and `check-config` shows `key file: NOT protected: …` (or `token file:`) with the
+  command that fixes it. A file written before cheap-eyes did this keeps its old access
+  list until it is written again (`cheap-eyes login`, `cheap-eyes token --new`) or fixed
+  with that command.
+- `check-config` reads the real state every time: `key file: this user and SYSTEM only
+  (inheritance off)` on Windows, `this user only (mode 600)` elsewhere.
+
+Only these two files are restricted this way. The rest of the state folder (results,
+source copies, the usage log) keeps the access list of its folder. Anyone who can read
+the key file can spend on the key up to its OpenRouter limit. A key made by the sign-in
+has no limit (OpenRouter's sign-in cannot set one): set one at openrouter.ai → Keys.
 
 - The sign-in is OAuth PKCE (S256) with a random `state`. The listener binds the
   loopback addresses only (127.0.0.1 and ::1) on a free port, accepts the one callback
@@ -152,8 +181,8 @@ With `write_roots` empty (the default) the server writes nowhere outside its
 
 - A token of at least 32 characters is required. It comes from `--token-file`, env
   `CHEAP_EYES_HTTP_TOKEN` or `<state_dir>/token`; with none of them the server
-  generates one (32 random bytes as 64 hex characters) and saves it there with mode
-  0600 (on Windows the file is protected by the rights of the user profile). It is
+  generates one (32 random bytes as 64 hex characters) and saves it there, readable by
+  your user only (see [key storage](#key-storage) for each system). It is
   never read from the settings file or the command line. It may contain only
   `A-Z a-z 0-9 . _ ~ -`, since it is also a URL path segment. It is compared in
   constant time.

@@ -240,10 +240,10 @@ test('stdio from the home folder: no default root, refusals and eyes_stats name 
     await waitFor(srv, /read roots: none \(the project folder .* is not used as a default: it is the home directory\)/);
     const r = await srv.request('tools/call', { name: 'eyes_run', arguments: { mode: 'grep', files: [path.join(home, 'a.md')], grep: { pattern: 'x' } } });
     assert.equal(r.result.isError, true);
-    assert.match(r.result.content[0].text, /no read roots: file paths are refused .*URLs work\. To add one: the project folder .* is not used as a default \(it is the home directory\): open the client in a project folder, or run `cheap-eyes set read_roots <dir>\.\.\.`/);
+    assert.match(r.result.content[0].text, /no read roots: file paths are refused .*URLs work\. To add its folder: the project folder .* is not used as a default \(it is the home directory\): open the client in a project folder, or run `cheap-eyes set read_roots --add \S+` and restart the server \(over stdio: restart the client\)\. Ask the user to add the folder; do not copy the file elsewhere to get around this\./);
     const stats = await srv.request('tools/call', { name: 'eyes_stats', arguments: {} });
     const lines = stats.result.content[0].text.split('\n');
-    assert.match(lines[1], /^missing: read roots — file paths are refused, URLs work; to add one: /);
+    assert.match(lines[1], /^missing: read roots - file paths are refused, URLs work; to add one: /);
     assert.match(lines[2], /^missing: OpenRouter sign-in needed: no OpenRouter key on this computer yet/);
   } finally {
     assert.equal(await srv.stop(), 0);

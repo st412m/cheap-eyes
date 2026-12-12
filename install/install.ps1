@@ -7,11 +7,13 @@
 #
 #   irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1))) -Proxy http://host:port
-#   install.cmd [proxy <url>] | [uninstall [purge]]
-#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Proxy <url>] | [-Uninstall [-Purge]]
+#   install.cmd [proxy <url>] [read-roots <dir>[,<dir>]] | [uninstall [purge]]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Proxy <url>] [-ReadRoots <dir>[,<dir>]] | [-Uninstall [-Purge]]
 #
 # -Proxy writes https_proxy into the settings file (cheap-eyes set https_proxy <url>) for
 # OpenRouter, where it refuses this network; npm and nodejs.org are reached without it.
+# -ReadRoots adds folders to read_roots (cheap-eyes set read_roots --add <dir>...), the
+# folders the server may read; several are separated by commas.
 # -Uninstall removes the client entries of this install and the install folder; -Purge
 # also deletes the state folder (results, the stored OpenRouter key).
 # CHEAP_EYES_INSTALL_SPEC: what npm installs (default cheap-eyes@latest; a .tgz works).
@@ -20,11 +22,12 @@ param(
   [switch]$Purge,
   # Position 0 here keeps every other parameter named-only (install.cmd passes words).
   [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Rest,
-  [string]$Proxy
+  [string]$Proxy,
+  [string[]]$ReadRoots
 )
 
 function Invoke-CheapEyesSetup {
-  param([bool]$Remove, [bool]$PurgeState, [string]$ProxyUrl)
+  param([bool]$Remove, [bool]$PurgeState, [string]$ProxyUrl, [string[]]$Roots)
   $ErrorActionPreference = 'Stop'
   $NodeMin = [version]'22.21.0'
   $Dist = 'https://nodejs.org/dist'
@@ -242,6 +245,23 @@ function Invoke-CheapEyesSetup {
       if ($code -eq 0) { $code = $pc }
     }
   }
+  if ($Roots -and $Roots.Count -gt 0) {
+    $launcher = Join-Path $Dir 'cheap-eyes.cmd'
+    $entry = Join-Path $Dir 'node_modules\cheap-eyes\src\cli.js'
+    Write-Host ''
+    Write-Host "Folders to read: $launcher set read_roots --add $($Roots -join ' ')"
+    # As for the proxy: the launcher's command line without cmd.exe, in the install folder.
+    Push-Location $Dir
+    try {
+      $rc = Invoke-Tool $node (@($entry, 'set', 'read_roots', '--add') + $Roots)
+    } finally {
+      Pop-Location
+    }
+    if ($rc -ne 0) {
+      Write-Host "The folders were not added (see above). Add them later with: & `"$launcher`" set read_roots --add <dir>"
+      if ($code -eq 0) { $code = $rc }
+    }
+  }
   Write-Host "Update: run the installer again. Remove: install.cmd uninstall, or & ([scriptblock]::Create((irm $ScriptUrl))) -Uninstall (purge / -Purge also deletes the state folder and the stored key)."
   return $code
 }
@@ -249,8 +269,10 @@ function Invoke-CheapEyesSetup {
 $ceRemove = $Uninstall.IsPresent
 $cePurge = $Purge.IsPresent
 $ceProxy = $Proxy
+$ceRoots = @()
+if ($null -ne $ReadRoots) { $ceRoots = @($ReadRoots) }
 $ceCode = $null
-$ceUsage = 'usage: install.ps1 [-Proxy <url>] | [-Uninstall [-Purge]]'
+$ceUsage = 'usage: install.ps1 [-Proxy <url>] [-ReadRoots <dir>[,<dir>]] | [-Uninstall [-Purge]]'
 # @($null) would be one element: no words, no array.
 $ceRest = @()
 if ($null -ne $Rest) { $ceRest = @($Rest) }
@@ -268,6 +290,16 @@ for ($ceI = 0; $ceI -lt $ceRest.Count; $ceI++) {
     }
   }
   elseif ($ceArg -match '^-{0,2}proxy=(.*)$') { $ceProxy = $Matches[1] }
+  elseif ($ceArg -match '^-{0,2}read-?roots$') {
+    if ($ceI + 1 -ge $ceRest.Count) {
+      Write-Host "cheap-eyes install: -ReadRoots needs a folder ($ceUsage)"
+      $ceCode = 2
+    } else {
+      $ceI++
+      $ceRoots += $ceRest[$ceI]
+    }
+  }
+  elseif ($ceArg -match '^-{0,2}read-?roots=(.*)$') { $ceRoots += $Matches[1] }
   else {
     Write-Host "cheap-eyes install: unknown argument $ceArg ($ceUsage)"
     $ceCode = 2
@@ -288,12 +320,30 @@ if ($null -eq $ceCode -and $ceProxy) {
     $ceCode = 2
   }
 }
+# -ReadRoots C:\a,C:\b arrives as one word through -File or install.cmd: split on commas.
+# Relative folders are taken from the current location, before the setup moves.
+$ceRootList = @()
+foreach ($ceR in $ceRoots) {
+  foreach ($cePart in ([string]$ceR -split ',')) {
+    $cePart = $cePart.Trim()
+    if ($cePart) { $ceRootList += $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($cePart) }
+  }
+}
+if ($null -eq $ceCode -and $ceRoots.Count -gt 0) {
+  if ($ceRootList.Count -eq 0) {
+    Write-Host "cheap-eyes install: -ReadRoots needs a folder ($ceUsage)"
+    $ceCode = 2
+  } elseif ($ceRemove) {
+    Write-Host 'cheap-eyes install: -ReadRoots goes with an install, not with -Uninstall'
+    $ceCode = 2
+  }
+}
 if ($null -eq $ceCode) {
   $ceProgress = $ProgressPreference
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   try {
-    $ceCode = [int](Invoke-CheapEyesSetup -Remove $ceRemove -PurgeState $cePurge -ProxyUrl $ceProxy | Select-Object -Last 1)
+    $ceCode = [int](Invoke-CheapEyesSetup -Remove $ceRemove -PurgeState $cePurge -ProxyUrl $ceProxy -Roots $ceRootList | Select-Object -Last 1)
   } catch {
     Write-Host "cheap-eyes install: $($_.Exception.Message)"
     $ceCode = 1

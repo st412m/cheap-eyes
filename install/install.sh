@@ -10,6 +10,8 @@
 #   sh install.sh                     install, or update when run again
 #   sh install.sh --proxy URL         the same, and https_proxy = URL in the settings file
 #                                     (a proxy for OpenRouter, where it refuses the network)
+#   sh install.sh --read-roots DIR    the same, and DIR added to read_roots (the folders
+#                                     the server may read; repeat for more folders)
 #   sh install.sh --uninstall         remove the client entries and the install folder
 #   sh install.sh --uninstall --purge also delete the state folder (results, stored key)
 #   curl -fsSL .../install.sh | sh -s -- --proxy http://host:port
@@ -228,6 +230,23 @@ install_main() {
       [ "$code" -eq 0 ] && code=1
     fi
   fi
+  if [ -n "$ROOTS" ]; then
+    say ""
+    say "Folders to read: $DIR/cheap-eyes set read_roots --add <the --read-roots folders>"
+    # One folder per line in ROOTS (absolute paths, see main); in the install folder, as
+    # the proxy.
+    old_ifs=$IFS
+    IFS='
+'
+    set -f
+    # shellcheck disable=SC2086
+    if ! (cd "$DIR" && "$DIR/cheap-eyes" set read_roots --add $ROOTS </dev/null); then
+      say "The folders were not added (see above). Add them later with: $DIR/cheap-eyes set read_roots --add <dir>"
+      [ "$code" -eq 0 ] && code=1
+    fi
+    set +f
+    IFS=$old_ifs
+  fi
   say "Update: run the installer again. Remove: curl -fsSL $SCRIPT_URL | sh -s -- --uninstall (with --purge the state folder and the stored key go too)."
   return $code
 }
@@ -258,12 +277,29 @@ uninstall_main() {
   say "Removed $DIR"
 }
 
-USAGE="usage: install.sh [--proxy <url>] | [--uninstall [--purge]]"
+USAGE="usage: install.sh [--proxy <url>] [--read-roots <dir>]... | [--uninstall [--purge]]"
+
+# A folder of --read-roots as an absolute path (relative to the current folder), on its
+# own line in ROOTS.
+add_root() {
+  [ -n "$1" ] || fail "--read-roots needs a folder ($USAGE)"
+  case "$1" in
+    /*) r=$1 ;;
+    *) r="$(pwd)/$1" ;;
+  esac
+  case "$r" in
+    *'
+'*) fail "--read-roots: a folder name with a line break is not supported" ;;
+  esac
+  if [ -z "$ROOTS" ]; then ROOTS=$r; else ROOTS="$ROOTS
+$r"; fi
+}
 
 main() {
   MODE=install
   PURGE=
   PROXY=
+  ROOTS=
   while [ $# -gt 0 ]; do
     case "$1" in
       --uninstall | uninstall) MODE=uninstall ;;
@@ -274,6 +310,12 @@ main() {
         shift
         ;;
       --proxy=*) PROXY=${1#--proxy=} ;;
+      --read-roots | read-roots)
+        [ $# -ge 2 ] || fail "--read-roots needs a folder ($USAGE)"
+        add_root "$2"
+        shift
+        ;;
+      --read-roots=*) add_root "${1#--read-roots=}" ;;
       -h | --help)
         say "$USAGE"
         return 0
@@ -292,6 +334,7 @@ main() {
     esac
     [ "$MODE" = install ] || fail "--proxy goes with an install, not with --uninstall"
   fi
+  if [ -n "$ROOTS" ] && [ "$MODE" != install ]; then fail "--read-roots goes with an install, not with --uninstall"; fi
   DIR="$HOME/.local/share/cheap-eyes"
   if [ "$MODE" = uninstall ]; then uninstall_main; else install_main; fi
 }

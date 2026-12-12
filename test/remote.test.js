@@ -32,13 +32,13 @@ test('the README anchor of the local install', () => {
 test('a path that does not exist on the server: remote points to the local install; stdio keeps the old text', async () => {
   const missing = path.join(root, 'notes', 'from-the-client.md');
   const remote = await message(expandFiles([missing], { config, remote: true }));
-  assert.equal(remote.message, `file not found on this server: ${missing} — ${HINT}`);
+  assert.equal(remote.message, `file not found on this server: ${missing} - ${HINT}`);
   assert.equal(remote.reason, 'not on this server');
   const local = await message(expandFiles([missing], { config }));
   assert.equal(local.message, `file not found: ${missing}`);
   // A glob whose folder is missing.
   const glob = path.join(root, 'nope', '*.md');
-  assert.match((await message(expandFiles([glob], { config, remote: true }))).message, new RegExp(`^glob base not found on this server: .*nope \\(ENOENT\\) — the file is probably on your machine: .*#local-install$`));
+  assert.match((await message(expandFiles([glob], { config, remote: true }))).message, new RegExp(`^glob base not found on this server: .*nope \\(ENOENT\\) - the file is probably on your machine: .*#local-install$`));
   assert.match((await message(expandFiles([glob], { config }))).message, /^glob base not found: .*nope \(ENOENT\)$/);
 });
 
@@ -56,7 +56,7 @@ test('a path outside the read roots: remote adds the local install as a possibil
 test('a Windows path on a server that is not Windows', async () => {
   const cfg = parseConfig({ read_roots: ['/srv/notes'] }, { platform: 'linux' });
   const remote = await message(expandFiles(['C:\\Users\\me\\notes.md'], { config: cfg, platform: 'linux', remote: true }));
-  assert.equal(remote.message, `Windows path refused: C:\\Users\\me\\notes.md is a Windows path, but this server runs on linux — ${HINT}`);
+  assert.equal(remote.message, `Windows path refused: C:\\Users\\me\\notes.md is a Windows path, but this server runs on linux - ${HINT}`);
   const local = await message(expandFiles(['C:\\Users\\me\\notes.md'], { config: cfg, platform: 'linux' }));
   assert.match(local.message, /^Windows path refused: C:\\Users\\me\\notes\.md is a Windows path \(drive letter\), but this server runs on another machine \(linux\) and cannot open it; give the path as the server sees it/);
 });
@@ -79,6 +79,6 @@ test('over HTTP the tools run as a remote server', async () => {
   const data = /^data: (.*)$/m.exec(text);
   const json = JSON.parse(data ? data[1] : text);
   assert.equal(json.result.isError, true);
-  assert.match(json.result.content[0].text, /file not found on this server: .*client-only\.log — the file is probably on your machine: .*#local-install/);
+  assert.match(json.result.content[0].text, /file not found on this server: .*client-only\.log - the file is probably on your machine: .*#local-install/);
   assert.equal(ctx.remote, undefined, 'the shared ctx is not changed');
 });

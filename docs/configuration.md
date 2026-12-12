@@ -42,6 +42,8 @@ means none.
 
 ```sh
 cheap-eyes set read_roots /home/me/notes /home/me/logs
+cheap-eyes set read_roots --add /var/log/app
+cheap-eyes set read_roots --remove /home/me/logs
 cheap-eyes set daily_budget_usd 2
 cheap-eyes set max_price_usd_per_mtok 0.5 2
 cheap-eyes set https_proxy http://proxy.example.com:3128
@@ -50,8 +52,8 @@ cheap-eyes set https_proxy ""
 ```
 
 `set <key> <value>...` writes one setting into the settings file (it creates the folder
-and the file); `set <key>` with no value, or one empty value (`""`), removes the key, so
-the default applies again.
+and the file); `set <key>` with no value removes the key, so the default applies again
+(for `https_proxy`, one empty value `""` does the same).
 Without a global install, run the same through `npx -y cheap-eyes set …`.
 
 - Settable: every scalar field, `read_roots`, `write_roots` and `deny_globs` (one
@@ -61,6 +63,14 @@ Without a global install, run the same through `npx -y cheap-eyes set …`.
   reasoning `none`).
 - The result is validated before it is written; on an error nothing is written and
   the message names the field.
+- `read_roots` and `write_roots` also take `--add <dir>...` and `--remove <dir>...`
+  right after the name: they edit the list in the settings file instead of replacing
+  it. Folders are resolved against the current folder and compared without case on
+  Windows; one already in the list is reported and not repeated; `--remove` of a folder
+  that is not in the list is refused, and removing the last one removes the key. With
+  `read_roots` not set before, `--add` says that the default (the project folder of the
+  client) no longer applies once the list exists. A refusal *outside read roots* names
+  `--add` with the folder of the refused file.
 - A folder that does not exist is written with a warning that names it.
 - It says where it wrote, that a running server uses the change after a restart (over
   stdio: restart the client), and warns when an environment variable or the arguments
@@ -282,7 +292,9 @@ writes <path>)`), the resolved read roots, the state and results directories, ex
 settings, retention, the models (aliases and defaults, or the pin), the price cap, the
 limits (documents and URL input included), whether the key is set and where it comes
 from (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from the sign-in)`, or not
-set), whether the HTTP token is set,
+set), who can open the key file and the token file (`key file:`, `token file:`: this
+user only, or NOT protected with the fix; see [key storage](security.md#key-storage)),
+whether the HTTP token is set,
 the proxy state with its source (`env CHEAP_EYES_HTTPS_PROXY`, `env HTTPS_PROXY` or
 `https_proxy in <settings file>`) and the proxy URL with its login masked, and the Node
 version. It never prints a secret and makes no network call. `check-config --live` adds: OpenRouter reachable, the key's status and limit, how
@@ -321,8 +333,10 @@ The key in force, first source wins:
    a local server, or `cheap-eyes login` (see
    [sign-in from the chat](installation.md#sign-in-from-the-chat)).
 
-The file holds the key on one line, mode 0600 (on Windows the access rights of the user
-profile that holds the state directory protect it). The key is never read from the
+The file holds the key on one line, readable by your user only: mode 0600 on macOS and
+Linux; on Windows no inherited access, full control for your user and SYSTEM (see
+[key storage](security.md#key-storage)). `check-config` shows who can open it on its
+`key file:` line, with the fix when it is not protected. The key is never read from the
 settings file; `cheap-eyes set` refuses it. `eyes_stats` shows `key source: env
 CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from the sign-in)` or `none`;
 `check-config` shows the same on its `openrouter key:` line. Neither shows the key.

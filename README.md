@@ -127,6 +127,20 @@ curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/inst
 Or set it after the install with `<install folder>/cheap-eyes set https_proxy http://host:port`
 (`http://<USER>:<PASS>@host:port` when the proxy needs a login), then restart the client.
 
+**Which folders it reads.** A server started by Claude Code or Codex reads the project
+folder of the session; files elsewhere (a log in `%TEMP%`, a folder of documents) are
+refused with *outside read roots*, and the refusal names the command that adds the
+folder. Add folders at install time with `-ReadRoots C:\Logs,D:\Docs` (Windows) or
+`--read-roots /var/log/app --read-roots ~/docs` (macOS, Linux; repeat for more), or later:
+
+```sh
+<install folder>/cheap-eyes set read_roots --add /var/log/app
+<install folder>/cheap-eyes set read_roots --remove /var/log/app
+```
+
+Then restart the client. Once `read_roots` is set, only those folders are read: add the
+project folder too if it should stay readable.
+
 **Without a terminal**, download the launcher with the download button on its page and
 double-click it. It runs the installer in a window that stays open at the end.
 
@@ -281,7 +295,9 @@ clients) that has no OpenRouter key does not fail on the first `eyes_run` or
 Open it, sign in to OpenRouter and approve; OpenRouter creates a key labelled
 `cheap-eyes` for this computer, and cheap-eyes stores it in its state folder (readable
 by your user only). The browser tab then says what happened: *Signed in — key stored*,
-or *Sign-in failed: <reason>; go back to the chat*. Then ask again. The link works for
+or *Sign-in failed: <reason>; go back to the chat*. Then ask again. That key has no
+spending limit (OpenRouter's sign-in cannot set one), and the browser tab, the next answer
+and `cheap-eyes login` say so: set one at openrouter.ai -> Keys -> cheap-eyes. The link works for
 10 minutes; a later call gets a new one, and when the last sign-in failed, that answer
 starts with one line saying why.
 
@@ -498,7 +514,9 @@ More: [troubleshooting](https://github.com/st412m/cheap-eyes/blob/main/docs/trou
 - URLs in a job are fetched by the server with private and local addresses refused,
   also against DNS rebinding.
 - The server writes nowhere outside its own state folder unless you opt into export.
-  The key of the sign-in is stored there with owner-only permissions and never shown.
+  The key of the sign-in and the HTTP token are readable by your user only (mode 0600;
+  on Windows an access list for your user and SYSTEM, set with `icacls`) and never
+  shown.
 - A stdio server reads the project folder by default, never the home folder or a
   drive root.
 - In HTTP mode the token works as a password. It needs at least 32 characters; a

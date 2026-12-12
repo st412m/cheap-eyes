@@ -8,7 +8,7 @@
   refuses the first `eyes_run` or `eyes_stats`: it answers with a sign-in link for the
   assistant to show. OpenRouter creates a key labelled `cheap-eyes` for this computer;
   after signing in, ask again. The link works for 10 minutes, and the key is stored in
-  `<state dir>/openrouter-key` (mode 0600, as the HTTP token). When OpenRouter refuses
+  `<state dir>/openrouter-key`, readable by this user only (see below). When OpenRouter refuses
   the stored key (HTTP 401), `eyes_run` and `eyes_stats` say so and give a new link.
   `CHEAP_EYES_OPENROUTER_KEY` wins over the stored key; `eyes_stats` (`key source:`) and
   `check-config` (`openrouter key:`) say which is in use, never the key. HTTP servers
@@ -61,6 +61,19 @@
   - Running it again updates. `uninstall` removes exactly the entries of this install
     and its folder; `purge` also deletes the state folder. See
     [install scripts](docs/installation.md#install-scripts).
+- **Folders outside the read roots.** `cheap-eyes set read_roots --add <dir>...` and
+  `--remove <dir>...` edit the list instead of replacing it (also for `write_roots`;
+  the replace form stays). A path outside the read roots is refused with the command
+  that adds its folder (the launcher with its full path for an install made by the
+  install scripts, else `cheap-eyes`), and the agent is told: *Ask the user to add the
+  folder; do not copy the file elsewhere to get around this.* The install scripts take
+  `-ReadRoots <dir>[,<dir>]` / `--read-roots <dir>` and run `set read_roots --add` with
+  the installed launcher. See [`cheap-eyes set`](docs/configuration.md#cheap-eyes-set).
+- **A key without a spending limit is said so.** A key made by the sign-in has no limit,
+  and OpenRouter's sign-in cannot set one. The browser page, the first `eyes_run` or
+  `eyes_stats` answer after the sign-in, and `cheap-eyes login` say *this key has no
+  spending limit: set one at openrouter.ai -> Keys -> cheap-eyes (it is the real
+  ceiling)*; `eyes_stats` repeats it while the key's limit is null.
 - **Local and remote side by side.** New README section
   [remote or local](README.md#remote-or-local): a remote server reads only its own
   machine's files, files on your computer need the [local install](README.md#local-install),
@@ -164,6 +177,23 @@
 
 ### Fixed
 
+- **The stored key and the HTTP token on Windows were readable by others.** The mode
+  0600 does nothing on Windows: the files inherited the access list of
+  `%LOCALAPPDATA%`, which Codex opens to `CodexSandboxUsers`. They are now restricted
+  with `icacls <file> /inheritance:r /grant:r *<user SID>:F *S-1-5-18:F` before the
+  secret is written (the user's SID from `whoami /user`; SYSTEM by its SID, so it works
+  on any language of Windows). If that fails the file is kept and the failure logged;
+  `check-config` shows who can open the key and token files (`key file:`,
+  `token file:`) and the fix. See [key storage](docs/security.md#key-storage).
+- **Console output is ASCII.** Windows PowerShell 5.1 showed "—" from the installer and
+  the CLI as "тАФ". Every string the CLI, the install scripts and the server print to a
+  console uses "-", "->" and "..."; a test fails on other characters there (tool
+  results may still carry them).
+- **Claude Desktop path.** The installer and `init` now name the right place:
+  Settings -> Desktop app -> Extensions (drag the .mcpb into that window, or Advanced
+  settings -> install from file). `init --client claude-desktop` no longer prints a
+  `claude_desktop_config.json` block.
+
 - **HTTP: an oversized request now gets its 413.** A request body over 1 MiB is read and
   discarded (within 4 MiB / 5 s) and answered 413 with `Connection: close`, so the client
   sees the 413 instead of a connection reset (seen on Windows); a `Content-Length` over
@@ -204,6 +234,14 @@
 - The install scripts no longer add cheap-eyes to Claude Desktop, and remove an entry of
   this install that a 0.4.0 pre-release build of them added there. Install the `.mcpb`
   extension instead.
+- Refusal texts: *outside read roots* and *no read roots* end with `To add its folder:`
+  and the command, then the sentence for the agent; several refusals that used " — "
+  now use " - " (*unsupported format*, *encrypted document*, *the file is probably on
+  your machine*, *blocked by the account's guardrails … -> Guardrails*, *… - result …
+  saved as failed*), the eyes_run header says `eyes_run result: <id> - FAILED`, and the
+  model table shows price ranges as `$0.1-$0.2`. A script that matched the old texts
+  needs the new ones.
+- `check-config` has new lines `key file:` and `token file:` when those files exist.
 - The proxy line of `check-config` and `eyes_stats` reads `HTTPS_PROXY set (from …):
   <masked URL>`; a script that matched `HTTPS_PROXY set` alone still matches its start.
 

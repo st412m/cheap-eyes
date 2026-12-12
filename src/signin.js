@@ -2,10 +2,9 @@
 // sign-in a local server starts from the chat.
 //
 // Order: env CHEAP_EYES_OPENROUTER_KEY, then <state_dir>/openrouter-key. The file is
-// written only by a finished sign-in (from the chat or `cheap-eyes login`), with mode
-// 0600 through a temporary file and a rename, as the HTTP token (src/token.js). On
-// Windows the mode has no effect; the file is protected by the access rights of the
-// user profile that holds the state folder.
+// written only by a finished sign-in (from the chat or `cheap-eyes login`), through a
+// temporary file and a rename, readable by this user only (src/file-access.js: mode 0600
+// on POSIX; on Windows no inherited access, full control for this user and SYSTEM).
 //
 // The chat sign-in runs only in a server whose ctx has chatSignIn (stdio) and that is
 // not remote: an HTTP server uses the key of whoever runs it. One sign-in per state
@@ -18,8 +17,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { noKeyText, regionBlockedText } from './actions.js';
 import { envValue } from './config.js';
+import { writeSecretFile } from './file-access.js';
 import { ApiError, OpenRouter } from './openrouter.js';
-import { askPastedCode, authUrl, challengeOf, exchangeCode, KEY_LABEL, keySettingsUrl, listenForCode, newState, newVerifier } from './pkce.js';
+import { askPastedCode, authUrl, challengeOf, exchangeCode, KEY_LABEL, keySettingsUrl, listenForCode, newState, newVerifier, NO_LIMIT_LINE } from './pkce.js';
+
+export { NO_LIMIT_LINE };
 
 export const KEY_ENV = 'CHEAP_EYES_OPENROUTER_KEY';
 export const KEY_FILE = 'openrouter-key';
@@ -45,20 +47,10 @@ export function readStoredKey(stateDir) {
 
 export function storeKey(stateDir, key) {
   if (typeof key !== 'string' || key.trim() === '' || /\s/.test(key.trim())) throw new Error('not a key');
-  fs.mkdirSync(stateDir, { recursive: true });
-  const file = keyPath(stateDir);
-  const tmp = path.join(stateDir, `.${KEY_FILE}.tmp-${process.pid}-${Date.now()}`);
-  fs.writeFileSync(tmp, key.trim() + '\n', { mode: 0o600, flag: 'wx' });
-  try {
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // Already gone.
-    }
-    throw e;
-  }
+  // Readable by this user only (src/file-access.js); a failed restriction keeps the
+  // file, logs it, and check-config shows it.
+  const { file, access } = writeSecretFile(keyPath(stateDir), key.trim() + '\n');
+  if (!access.ok) console.error(`cheap-eyes: ${file} is stored, but its access could not be limited to this user: ${access.error} (see cheap-eyes check-config)`);
   return file;
 }
 
@@ -113,6 +105,7 @@ export function chatSignInAllowed(ctx) {
 
 const pending = new Map(); // state dir → { expiresAt, ready, finished }
 const failures = new Map(); // state dir → the reason the last sign-in did not finish
+const notices = new Map(); // state dir → the key file of a sign-in finished since the last call
 
 // A reason as it may be shown: the code and the verifier never appear in it.
 function scrub(text, ...secrets) {
@@ -130,6 +123,22 @@ export function takeSignInFailure(stateDir) {
   if (reason === undefined) return null;
   failures.delete(stateDir);
   return `The last OpenRouter sign-in did not finish: ${reason}`;
+}
+
+/**
+ * The lines about a sign-in from the chat that finished since the last call, or null;
+ * said once (the next eyes_run or eyes_stats answer starts with them).
+ */
+export function takeSignInNotice(stateDir) {
+  const file = notices.get(stateDir);
+  if (file === undefined) return null;
+  notices.delete(stateDir);
+  return `OpenRouter sign-in done: the key is stored in ${file}.\nTell the user: ${NO_LIMIT_LINE}.`;
+}
+
+// The same for the state folder of a tool call's ctx, on a server that signs in from the chat.
+export function signInNoticeFor(ctx) {
+  return chatSignInAllowed(ctx) ? takeSignInNotice(stateDirOf(ctx)) : null;
 }
 
 /**
@@ -176,6 +185,7 @@ export async function startSignIn({
         l.answer?.({ ok: true });
         log(`cheap-eyes: OpenRouter sign-in done; key stored in ${file}`);
         failures.delete(stateDir);
+        notices.set(stateDir, file);
         return { ok: true, file };
       })
       .catch((e) => {
@@ -282,15 +292,11 @@ export async function login(stateDir, io) {
     failures.delete(stateDir);
     return 1;
   }
+  notices.delete(stateDir);
   out(`Signed in: key stored in ${r.file}.`);
   if (before !== null) out(`The key stored before is no longer used, but it still exists in your OpenRouter account: revoke it at ${KEYS_PAGE} if you do not need it.`);
-  const key = readStoredKey(stateDir);
-  try {
-    const k = await new OpenRouter({ key, fetch: io.fetch, env }).keyInfo();
-    if (k.limit === null) out(`WARNING: this key has no spending limit. Set a limit on this key: it is the real spending ceiling: ${keySettingsUrl(key)}`);
-  } catch {
-    // The limit check is advice only.
-  }
+  // A key from this sign-in never has a limit (see NO_LIMIT_LINE).
+  out(`WARNING: ${NO_LIMIT_LINE}. The key's page: ${keySettingsUrl(readStoredKey(stateDir))}`);
   if (envValue(env, KEY_ENV) !== undefined) out(`note: the environment variable ${KEY_ENV} is set here and takes precedence over the stored key.`);
   out('A local server without that variable uses the stored key on its next call; no restart is needed.');
   return 0;
@@ -314,6 +320,7 @@ export function logout(stateDir, io) {
 export function resetSignIns() {
   pending.clear();
   failures.clear();
+  notices.clear();
 }
 
 /**

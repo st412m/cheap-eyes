@@ -155,7 +155,7 @@ test('register: Cursor and the Codex file get absolute entries with backups; unr
   assert.match(text, /Cursor: registered in .*mcp\.json/);
   assert.match(text, /Codex: registered in .*config\.toml/);
   assert.match(text, /Claude Code: skipped: not found \(no `claude` command on PATH\)/);
-  assert.match(text, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead \u2014 https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb/);
+  assert.match(text, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead - https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb/);
   assert.match(text, /Next: restart the client/);
   const c = JSON.parse(read(cursor));
   assert.deepEqual(c.mcpServers['cheap-eyes'], { command: s.node, args: [s.entry] });
@@ -347,14 +347,14 @@ test('removeMcpServer: one member of the top-level mcpServers out, every other b
 
 test('Claude Desktop: never registered (the extension instead); an entry of this install from an earlier installer is taken out, the rest of the file byte for byte', () => {
   const s = sandbox();
-  const skip = /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead — https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb \(any version: https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/latest\)/;
+  const skip = /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead - https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb \(any version: https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/latest\)/;
   const data = desktopDir(s.sys);
   const config = path.join(data, 'claude_desktop_config.json');
   // No data folder: skipped, nothing created.
   const r0 = register({ dir: s.dir, node: s.node, sys: s.sys });
   assert.match(r0.lines.join('\n'), skip);
   assert.ok(!fs.existsSync(config));
-  assert.match(r0.lines.join('\n'), /Claude Desktop: install the extension instead \(Settings > Extensions, drag the \.mcpb file into the window\)/);
+  assert.match(r0.lines.join('\n'), /Claude Desktop: install the extension instead \(Settings -> Desktop app -> Extensions: drag the \.mcpb file into that window, or Advanced settings -> install from file\): https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v/);
 
   // The app's preferences in its own formatting, someone else's entry, two of this install's.
   fs.mkdirSync(data, { recursive: true });

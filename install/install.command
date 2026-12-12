@@ -1,7 +1,7 @@
 #!/bin/sh
 # Double-click launcher for macOS: runs install.sh from the same folder (or, when this
 # file was downloaded alone, the published one), then waits so the window stays open.
-# Arguments go to install.sh: --proxy <url> | --uninstall [--purge].
+# Arguments go to install.sh: --proxy <url>, --read-roots <dir> | --uninstall [--purge].
 here=$(cd "$(dirname "$0")" && pwd)
 if [ -f "$here/install.sh" ]; then
   sh "$here/install.sh" "$@"

@@ -498,7 +498,7 @@ async function runChunk(chunk, plan, run) {
   }
   if (lastErr) {
     const each = [...failures].map(([id, e]) => `${id}: ${chatFailureText(e, config.max_price_usd_per_mtok)}`).join('; ');
-    throw new ApiError(`all ids failed (${tried.join(', ')}): ${each}${choice.hint ? ` — ${choice.hint}` : ''}`, { status: lastErr.status, errorType: lastErr.errorType });
+    throw new ApiError(`all ids failed (${tried.join(', ')}): ${each}${choice.hint ? ` - ${choice.hint}` : ''}`, { status: lastErr.status, errorType: lastErr.errorType });
   }
   throw new InputError(`no id of ${choice.label} fits chunk ${chunk.index}`);
 }
@@ -588,7 +588,7 @@ function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, 
 }
 
 export function emptyOutputHint(chunkIndex) {
-  return `chunk ${chunkIndex}: empty output, max_completion_tokens spent on reasoning — set params.reasoning.effort "none" for this alias or raise max_tokens`;
+  return `chunk ${chunkIndex}: empty output, max_completion_tokens spent on reasoning - set params.reasoning.effort "none" for this alias or raise max_tokens`;
 }
 
 export function costNote(rec) {
@@ -602,7 +602,7 @@ export function costNote(rec) {
 function runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit = 0, exported, exportError, accountNote, capLine = null }) {
   const done = outs.filter(Boolean);
   const lines = [];
-  lines.push(`eyes_run result: ${id}${status === 'done' ? '' : ` — ${status.toUpperCase()}`}`);
+  lines.push(`eyes_run result: ${id}${status === 'done' ? '' : ` - ${status.toUpperCase()}`}`);
   if (error) lines.push(`error: ${error}`);
   if (exported?.length) lines.push(`export: ${exported.join(', ')}`);
   if (exportError) lines.push(`export failed: ${exportError}`);
@@ -697,7 +697,7 @@ export async function eyesRun(args, ctx, deps = {}) {
   const named = auto ? null : resolveModelChoice(args.model, args.mode, config);
   const requested = args.max_tokens ?? DEFAULT_MAX_TOKENS[args.mode];
   const or = new OpenRouter({ key, fetch: deps.fetch ?? globalThis.fetch, now: nowFn });
-  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx), remote: Boolean(ctx.remote) });
+  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: (dir) => rootsAction(ctx, undefined, dir), remote: Boolean(ctx.remote) });
 
   // Live facts: the public ZDR list and, for a real run, the models the account allows
   // (guardrails, privacy settings). In dry_run the ZDR list is the only network call.
@@ -770,7 +770,7 @@ export async function eyesRun(args, ctx, deps = {}) {
   if (res.status !== 'done') {
     const spent = res.rec.cost > 0 ? `; spent $${res.rec.cost.toFixed(6)}${costNote(res.rec)}` : '';
     const again = res.rec.error === 'http_401' && keyInfo.source === 'file' ? `\n\n${await refusedKeyText(ctx, deps)}` : '';
-    throw new InputError(`${res.error} — result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result${again}`);
+    throw new InputError(`${res.error} - result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result${again}`);
   }
   return res;
 }
@@ -1216,7 +1216,7 @@ async function grepRun(args, ctx, deps) {
   const { platform, nowFn } = deps;
   if (args.export_to !== undefined) await planExport({ config, exportTo: args.export_to, id: PROBE_ID, platform });
   const t0 = nowFn();
-  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: rootsAction(ctx), remote: Boolean(ctx.remote) });
+  const input = await prepareInput(args, { config, platform, now: nowFn(), urlDeps: deps.url, rootsHint: (dir) => rootsAction(ctx, undefined, dir), remote: Boolean(ctx.remote) });
   const text = grepText(input);
   const counts = {
     files: input.files.length,

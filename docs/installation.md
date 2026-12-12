@@ -85,6 +85,10 @@ curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/inst
 `install.cmd proxy http://host:port` and `sh install.sh --proxy http://host:port` do the
 same from a downloaded copy.
 
+Folders the server may read besides the project folder of each session: `-ReadRoots
+C:\Logs,D:\Docs` (several separated by commas; `install.cmd read-roots C:\Logs`) or
+`--read-roots /var/log/app` (repeat it for more). See step 6 below.
+
 `install/install.cmd` (Windows) and `install/install.command` (macOS) do the same on a
 double-click. They run the script next to them, or the published one when they were
 downloaded alone, and keep the window open until you press a key. `install.cmd` starts
@@ -155,7 +159,9 @@ What the OS shows for a downloaded launcher:
    - **Claude Desktop** is never registered: it runs cheap-eyes as the
      [extension](#claude-desktop), on its own Node.js, which does not take an entry that
      starts another Node.js with a script path. The summary says *skipped: install the
-     cheap-eyes extension (.mcpb) instead — <the release's .mcpb URL>*, and nothing is
+     cheap-eyes extension (.mcpb) instead - <the release's .mcpb URL> (…); Settings ->
+     Desktop app -> Extensions: drag the .mcpb file into that window, or Advanced
+     settings -> install from file*, and nothing is
      written to `claude_desktop_config.json`. An entry that an earlier installer put
      there (`cheap-eyes` or `cheap-eyes-local` whose first argument is in the install
      folder) is taken out on every install, update and uninstall, in each data folder
@@ -192,6 +198,10 @@ What the OS shows for a downloaded launcher:
    `%` in the URL reach it intact), which writes the URL into the
    [settings file](configuration.md#the-settings-file). npm and nodejs.org are
    reached without it. The output never shows the URL's login.
+   **The read roots**, only with `-ReadRoots` / `--read-roots`: the same way it runs
+   `cheap-eyes set read_roots --add <dir>...`, with each folder made absolute against
+   the folder the installer was started in. The folders join those already in the
+   settings file; once the list exists, the project folder is no longer read by default.
 7. **The summary:** it lists the Node.js used (path, version, downloaded or found), the
    install folder, the server command, and each client with registered, already
    registered, skipped (with the reason) or failed. The next step is to restart the
@@ -321,18 +331,27 @@ Signing in there makes OpenRouter create a key labelled "cheap-eyes" for this co
 
 Open the link in a browser on the same computer, sign in and approve. OpenRouter sends
 the browser back to the listener, which accepts the one answer that matches, exchanges
-the code for the key, stores it in `<state folder>/openrouter-key` (mode 0600; on Windows
-the rights of your user profile) and closes. The browser page is sent only after that
+the code for the key, stores it in `<state folder>/openrouter-key` (readable by your user
+only: mode 0600, or on Windows an access list for your user and SYSTEM, see
+[key storage](security.md#key-storage)) and closes. The browser page is sent only after that
 exchange, and says how it went:
 
-- *Signed in — key stored. You can close this tab and go back to the chat.*
+- *Signed in — key stored. You can close this tab and go back to the chat. Note: this key
+  has no spending limit: set one at openrouter.ai -> Keys -> cheap-eyes (it is the real
+  ceiling).*
 - *Sign-in failed: <reason>; go back to the chat.* (`the terminal` for `cheap-eyes
   login`). The reason is OpenRouter's answer, such as `POST /auth/keys: HTTP 403 (Access
   denied by security policy.)` with what to do; never the code or the verifier.
 - *cheap-eyes is still finishing the sign-in: check the chat.* when the exchange takes
   longer than 20 seconds.
 
-Then ask again: the call runs with the new key, no restart needed.
+Then ask again: the call runs with the new key, no restart needed. That answer starts with
+*OpenRouter sign-in done: the key is stored in <file>.* and *Tell the user: this key has
+no spending limit: set one at openrouter.ai -> Keys -> cheap-eyes (it is the real
+ceiling).*, once. OpenRouter's sign-in (PKCE) cannot create a key with a limit: its
+link takes no limit, and the key exchange takes only the code and the verifier. So set
+the limit on openrouter.ai yourself; `eyes_stats` repeats the line while the key has
+none, and `cheap-eyes login` prints it with a link to the key's page.
 
 - A call while the sign-in waits gets the same link. After 10 minutes, or when you deny
   access, the listener closes and the next call gets a new link.

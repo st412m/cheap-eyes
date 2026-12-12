@@ -88,7 +88,7 @@ export function maxPriceOf(cap) {
   return cap ? { prompt: cap.in, completion: cap.out } : null;
 }
 
-export const BLOCKED_BY_ACCOUNT = "blocked by the account's guardrails or privacy settings — allow it at openrouter.ai → Guardrails";
+export const BLOCKED_BY_ACCOUNT = "blocked by the account's guardrails or privacy settings - allow it at openrouter.ai -> Guardrails";
 
 /**
  * The account's model list (GET /models/user, same 6 h cache as the ZDR list) →
@@ -115,7 +115,7 @@ export function fmtPrice(p) {
 // Lowest–highest ZDR price of an id; one value when every endpoint charges the same.
 export function fmtPriceRange(min, max) {
   if (min === null || min === undefined || min === max) return fmtPrice(max);
-  return `${fmtPrice(min)}–${fmtPrice(max)}`;
+  return `${fmtPrice(min)}-${fmtPrice(max)}`;
 }
 
 /**
@@ -165,7 +165,7 @@ export function noUsableModel(label, screened, extra = [], hint = null) {
     ...screened.filter((s) => !s.ok && !s.blocked).map((s) => `${s.id}: ${s.reason}`),
     ...extra,
   ];
-  return new InputError(`no usable model for ${label}: ${parts.join('; ')}${hint ? ` — ${hint}` : ''}`);
+  return new InputError(`no usable model for ${label}: ${parts.join('; ')}${hint ? ` - ${hint}` : ''}`);
 }
 
 // Output cap for one id: requested, capped by the id's smallest ZDR max output and

@@ -42,7 +42,9 @@ Usage:
   cheap-eyes set <key> [<value>...]    write a setting into the settings file;
                                        no value: back to the default
                                        (set https_proxy http://host:port: a proxy
-                                       for OpenRouter; set https_proxy "" removes it)
+                                       for OpenRouter; set https_proxy "" removes it;
+                                       set read_roots --add <dir>... / --remove <dir>...
+                                       edit the folder list instead of replacing it)
   cheap-eyes init [--client C] [--roots <dir>...] [--proxy URL] [--no-browser] [--yes]
                                        set-up on a terminal: network, key (browser
                                        sign-in or paste), folders, models, client
@@ -211,9 +213,17 @@ function setCommand(rest) {
     console.error(`cheap-eyes: ${e.message}\nnothing was written`);
     return 1;
   }
-  const out = [r.removed ? `${key} removed from ${r.file}` : `${key} = ${shownValue(key, r.value, maskProxyUrl)} written to ${r.file}`];
+  const out = [];
+  if (r.list?.op === '--add') {
+    if (r.list.changed.length) out.push(`added to ${key}: ${r.list.changed.join(', ')}`);
+    if (r.list.unchanged.length) out.push(`already in ${key}: ${r.list.unchanged.join(', ')}`);
+  } else if (r.list?.op === '--remove') out.push(`removed from ${key}: ${r.list.changed.join(', ')}`);
+  out.push(r.removed ? `${key} removed from ${r.file}` : `${key} = ${shownValue(key, r.value, maskProxyUrl)} written to ${r.file}`);
   if (!target.source.startsWith('user config')) out.push(`${r.file} is the settings file in force here (${target.source})${hit ? '' : '; it was created'}`);
-  for (const p of missingFolders(key, r.value)) out.push(`warning: folder does not exist: ${p} (written anyway)`);
+  for (const p of missingFolders(key, r.list ? r.list.changed : r.value)) out.push(`warning: folder does not exist: ${p} (written anyway)`);
+  if (key === 'read_roots' && r.list?.op === '--add' && !r.list.wasSet) {
+    out.push('note: read_roots was not set before, so a stdio server read the project folder of its client; now it reads only the folders in this list (add the project folder too if it should stay readable)');
+  }
   let now = null;
   try {
     now = loadConfig();

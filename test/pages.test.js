@@ -122,7 +122,7 @@ test('refusals come before any network call or budget reservation; glob matches 
   const deps = { key: KEY, fetch, ledger, sleep: async () => {} };
   for (const [f, re] of [
     ['refused.xls', /unsupported format: Excel workbook \(\.xls\)/],
-    ['refused-encrypted.docx', /encrypted document — cheap-eyes cannot read password-protected files/],
+    ['refused-encrypted.docx', /encrypted document - cheap-eyes cannot read password-protected files/],
   ]) {
     await assert.rejects(eyesRun({ task: 't', mode: 'extract', files: [path.join(s.root, f)] }, s.ctx, deps), (e) => e.name === 'InputError' && re.test(e.message));
   }

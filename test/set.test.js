@@ -272,3 +272,54 @@ test('set command: a validation failure exits 1, names the field and writes noth
   assert.equal(secret.code, 1);
   assert.ok(!secret.out.includes(FAKE_KEY));
 });
+
+test('set read_roots --add / --remove: the list in the file is edited, not replaced', () => {
+  const W = { platform: 'win32', cwd: 'C:\\work' };
+  // --add on a file without the key: the list starts empty; folders resolved, no duplicates.
+  let r = applySetting({ daily_budget_usd: 2 }, 'read_roots', ['--add', '/a', 'notes', '/a'], L);
+  assert.deepEqual(r.next, { daily_budget_usd: 2, read_roots: ['/a', '/work/notes'] });
+  assert.deepEqual(r.list, { op: '--add', changed: ['/a', '/work/notes'], unchanged: [], wasSet: false });
+  // --add keeps what is there; one already in the list is reported, not repeated (no case on Windows).
+  r = applySetting({ read_roots: ['C:\\Logs'] }, 'read_roots', ['--add', 'c:\\logs', 'D:\\Notes'], W);
+  assert.deepEqual(r.next.read_roots, ['C:\\Logs', 'D:\\Notes']);
+  assert.deepEqual(r.list, { op: '--add', changed: ['D:\\Notes'], unchanged: ['c:\\logs'], wasSet: true });
+  // --remove takes one out; the last one out removes the key (the default applies again).
+  r = applySetting({ read_roots: ['/a', '/b'] }, 'read_roots', ['--remove', '/a'], L);
+  assert.deepEqual(r.next, { read_roots: ['/b'] });
+  assert.equal(r.removed, false);
+  r = applySetting({ read_roots: ['/b'] }, 'read_roots', ['--remove', '/b'], L);
+  assert.deepEqual(r.next, {});
+  assert.equal(r.removed, true);
+  // The same for write_roots.
+  assert.deepEqual(applySetting({}, 'write_roots', ['--add', '/out'], L).next, { write_roots: ['/out'] });
+  // Refused: a folder not in the list, no folder, the flag elsewhere or on another key.
+  assert.match(errorOf(() => applySetting({ read_roots: ['/b'] }, 'read_roots', ['--remove', '/x'], L)).message, /^not in read_roots of the settings file: \/x; read_roots there: \/b$/);
+  assert.match(errorOf(() => applySetting({}, 'read_roots', ['--add'], L)).message, /^read_roots --add needs at least one folder/);
+  assert.match(errorOf(() => applySetting({}, 'read_roots', ['/a', '--add', '/b'], L)).message, /--add and --remove go right after the name/);
+  assert.match(errorOf(() => applySetting({}, 'deny_globs', ['--add', '*.tmp'], L)).message, /only with read_roots and write_roots/);
+  // The replace form stays.
+  assert.deepEqual(applySetting({ read_roots: ['/a'] }, 'read_roots', ['/c'], L).next, { read_roots: ['/c'] });
+});
+
+test('set command: read_roots --add says what was added, notes the end of the project-folder default; --remove', () => {
+  const s = cliSetup();
+  const a = path.join(s.base, 'logs');
+  const b = path.join(s.base, 'notes');
+  fs.mkdirSync(a);
+  fs.mkdirSync(b);
+  const r = run(['set', 'read_roots', '--add', a], s.env, s.cwd);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.startsWith(`added to read_roots: ${a}\nread_roots = ${JSON.stringify([a])} written to ${s.userCfg}`), r.out);
+  assert.match(r.out, /note: read_roots was not set before, so a stdio server read the project folder of its client; now it reads only the folders in this list/);
+  const again = run(['set', 'read_roots', '--add', b, a], s.env, s.cwd);
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /^added to read_roots: .*notes\nalready in read_roots: .*logs\n/);
+  assert.doesNotMatch(again.out, /was not set before/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(s.userCfg, 'utf8')), { read_roots: [a, b] });
+  const rm = run(['set', 'read_roots', '--remove', a], s.env, s.cwd);
+  assert.equal(rm.code, 0, rm.out);
+  assert.deepEqual(JSON.parse(fs.readFileSync(s.userCfg, 'utf8')), { read_roots: [b] });
+  const bad = run(['set', 'read_roots', '--remove', a], s.env, s.cwd);
+  assert.equal(bad.code, 1);
+  assert.match(bad.out, /not in read_roots of the settings file: .*\nnothing was written/);
+});

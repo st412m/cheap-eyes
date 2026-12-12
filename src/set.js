@@ -1,5 +1,7 @@
 // `cheap-eyes set <key> [<value>...]`: one key into the settings file (created with
-// its folder when missing); no value removes the key, so the default applies. The
+// its folder when missing); no value removes the key, so the default applies. A folder
+// list (read_roots, write_roots) also takes `--add <dir>...` and `--remove <dir>...`,
+// which edit the list in the file instead of replacing it. The
 // result is validated before anything is written. Secrets never go into the file:
 // the OpenRouter key and the HTTP token are refused by name and by value (the key from
 // the environment or stored by the sign-in).
@@ -129,6 +131,31 @@ export function shownValue(key, value, mask) {
   return key === PROXY && typeof value === 'string' ? mask(value) : JSON.stringify(value);
 }
 
+// `set read_roots --add <dir>...` / `--remove <dir>...`: the list in the file, edited.
+// Folders compare after resolving, without case on Windows. Returns
+// { next, value, removed, list: { op, changed, unchanged, wasSet } }.
+function editPathList(current, key, op, dirs, { cwd = process.cwd(), platform = process.platform } = {}) {
+  if (!dirs.length) throw new ConfigError(`${key} ${op} needs at least one folder: cheap-eyes set ${key} ${op} <dir>...`);
+  const api = pathApi(platform);
+  const same = (a, b) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const wasSet = Array.isArray(current[key]);
+  const before = wasSet ? current[key].filter((p) => typeof p === 'string') : [];
+  const given = [];
+  for (const d of dirs.map((w) => api.resolve(cwd, w))) if (!given.some((g) => same(g, d))) given.push(d);
+  const next = structuredClone(current);
+  if (op === '--add') {
+    const changed = given.filter((d) => !before.some((b) => same(b, d)));
+    next[key] = [...before, ...changed];
+    return { next, value: next[key], removed: false, list: { op, changed, unchanged: given.filter((d) => !changed.includes(d)), wasSet } };
+  }
+  const missing = given.filter((d) => !before.some((b) => same(b, d)));
+  if (missing.length) throw new ConfigError(`not in ${key} of the settings file: ${missing.join(', ')}; ${key} there: ${before.length ? before.join(', ') : 'none'}`);
+  const left = before.filter((b) => !given.some((d) => same(b, d)));
+  if (left.length) next[key] = left;
+  else delete next[key];
+  return { next, value: left.length ? left : undefined, removed: !left.length, list: { op, changed: given, unchanged: [], wasSet } };
+}
+
 /**
  * Apply `set <key> [<words...>]` to the raw settings object; returns a new object.
  * models.<alias>: the ids are replaced; the params of an existing alias are kept,
@@ -136,8 +163,9 @@ export function shownValue(key, value, mask) {
  * reasoning otherwise). A nested object left empty by a removal is removed too.
  */
 export function applySetting(current, key, rawWords, opts = {}) {
-  const next = structuredClone(current);
   const words = normalizeWords(key, rawWords);
+  if (keyKind(key) === 'path-list' && (words[0] === '--add' || words[0] === '--remove')) return editPathList(current, key, words[0], words.slice(1), opts);
+  const next = structuredClone(current);
   const [top, sub] = key.split(/\.(.*)/s);
   if (!words.length) {
     if (!keyKind(key)) throw unknown(key);
@@ -146,8 +174,9 @@ export function applySetting(current, key, rawWords, opts = {}) {
       delete next[top][sub];
       if (Object.keys(next[top]).length === 0) delete next[top];
     }
-    return { next, value: undefined };
+    return { next, value: undefined, removed: true };
   }
+  if (words.some((w) => w === '--add' || w === '--remove')) throw new ConfigError(`--add and --remove go right after the name, and only with read_roots and write_roots: cheap-eyes set read_roots --add <dir>...`);
   const value = settingValue(key, words, opts);
   if (sub === undefined) next[top] = value;
   else {
@@ -158,12 +187,12 @@ export function applySetting(current, key, rawWords, opts = {}) {
     } else parent[sub] = value;
     next[top] = parent;
   }
-  return { next, value: sub !== undefined && top === 'models' ? next.models[sub] : value };
+  return { next, value: sub !== undefined && top === 'models' ? next.models[sub] : value, removed: false };
 }
 
 /**
  * Write one key into `file`. Nothing is written when the result does not validate.
- * Returns { file, value, removed }.
+ * Returns { file, value, removed, list } (list: for --add / --remove, see editPathList).
  */
 export function writeSetting(file, key, words, { cwd = process.cwd(), platform = process.platform, env = process.env, homedir = os.homedir(), stateDir, rename = fs.renameSync } = {}) {
   refuseSecrets(key, words, env);
@@ -171,7 +200,7 @@ export function writeSetting(file, key, words, { cwd = process.cwd(), platform =
   if (fs.existsSync(file)) current = readSettingsFile(file);
   if (!current || typeof current !== 'object' || Array.isArray(current)) throw new ConfigError(`${file}: must be a JSON object`, { file });
   refuseSecrets(key, words, env, storedKeyFor(current, { stateDir, env, platform, homedir, cwd }));
-  const { next, value } = applySetting(current, key, words, { cwd, platform });
+  const { next, value, removed, list } = applySetting(current, key, words, { cwd, platform });
   parseConfig(next, { platform, file });
   fs.mkdirSync(pathApi(platform).dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
@@ -186,7 +215,7 @@ export function writeSetting(file, key, words, { cwd = process.cwd(), platform =
     }
     throw e;
   }
-  return { file, value, removed: !normalizeWords(key, words).length };
+  return { file, value, removed, ...(list ? { list } : {}) };
 }
 
 // The key stored by the sign-in in the state folder these settings use, or null.

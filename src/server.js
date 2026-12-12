@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { InputError } from './errors.js';
 import { eyesRun } from './run.js';
 import { eyesResult } from './result-tool.js';
+import { signInNoticeFor } from './signin.js';
 import { eyesStats } from './stats.js';
 import { TOOL_DEFS } from './tools.js';
 import { VERSION } from './version.js';
@@ -29,7 +30,12 @@ function guarded(name, fn) {
 }
 
 export const DEFAULT_HANDLERS = {
-  eyes_run: async (args, _extra, ctx) => text((await eyesRun(args, ctx)).header),
+  // A sign-in from the chat finished since the last call: said first, once.
+  eyes_run: async (args, _extra, ctx) => {
+    const header = (await eyesRun(args, ctx)).header;
+    const notice = signInNoticeFor(ctx);
+    return text(notice ? `${notice}\n${header}` : header);
+  },
   eyes_result: async (args, _extra, ctx) => text(await eyesResult(args, ctx)),
   eyes_stats: async (args, _extra, ctx) => text(await eyesStats(args, ctx)),
 };

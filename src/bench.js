@@ -36,7 +36,7 @@ export function loadSuite(dir) {
     if ((c.mode === 'extract' || c.mode === 'draft' || c.mode === 'edits') && typeof c.task !== 'string') throw new InputError(`${at}: mode ${c.mode} needs "task"`);
     if (c.mode === 'schema' && (c.schema === undefined || !c.expect || typeof c.expect !== 'object')) throw new InputError(`${at}: mode schema needs "schema" and "expect" (the truth object)`);
     if (c.mode === 'grep' && (!c.grep || !Number.isInteger(c.expect?.matches))) throw new InputError(`${at}: mode grep needs "grep" and "expect": {"matches": N}`);
-    if (c.mode === 'extract' && !Array.isArray(c.expect?.lines)) throw new InputError(`${at}: mode extract needs "expect": {"lines": ["name:L12", …]}`);
+    if (c.mode === 'extract' && !Array.isArray(c.expect?.lines)) throw new InputError(`${at}: mode extract needs "expect": {"lines": ["name:L12", ...]}`);
   }
   return { dir: path.resolve(dir), cases };
 }

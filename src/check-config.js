@@ -6,7 +6,8 @@ import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envVa
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
 import { BUILTIN_CAP, capText, pinSummary } from './pick.js';
-import { keySourceText, resolveKey } from './signin.js';
+import { fileAccessLine } from './file-access.js';
+import { keyPath, keySourceText, resolveKey } from './signin.js';
 import { readStored, tokenPath } from './token.js';
 import { VERSION } from './version.js';
 
@@ -205,11 +206,15 @@ export async function checkConfig(opts = {}) {
   out.push(`hook max bytes: ${c.hook.max_bytes}${note('hook')}`);
   out.push(`default tz:     ${c.time.default_tz}${note('time')}`);
   out.push(`openrouter key: ${keyState(env, stateDir.path)}`);
+  // Who can open the files that hold a secret (src/file-access.js).
+  const accessLine = opts.fileAccessLine ?? fileAccessLine;
+  if (fs.existsSync(keyPath(stateDir.path))) out.push(`key file:       ${accessLine(keyPath(stateDir.path))}`);
   let proxyFailed = false;
   out.push(`proxy:          ${launcherProxyLine(env, opts, () => (proxyFailed = true), loaded)}`);
   out.push(`runtime:        ${nodeRuntime()}`);
   out.push(`http serve:     default bind ${DEFAULT_HOST} with localhost Host/Origin checks; any other --host has none (token only); no default read root`);
   out.push(`http token:     ${tokenState(env, stateDir.path)}`);
+  if (fs.existsSync(tokenPath(stateDir.path))) out.push(`token file:     ${accessLine(tokenPath(stateDir.path))}`);
   const problems = [...(code ? ['some read roots are missing'] : []), ...(proxyFailed ? ['the proxy cannot be used'] : [])];
   if (proxyFailed) code = 1;
   out.push(problems.length ? `ERROR: ${problems.join('; ')}` : 'OK');

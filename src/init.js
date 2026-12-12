@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { envProxySource, maskProxyUrl, proxyFromSettings, proxyState, REGION_TEXT } from './actions.js';
 import { liveChecks } from './check-live.js';
 import { displayCommand, findCommand, runCommand } from './claude-cli.js';
+import { DESKTOP_INSTALL } from './clients.js';
 import { envValue, findSettingsFile, loadConfig } from './config.js';
 import { BLOCKED_BY_ACCOUNT, loadAccount, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
@@ -564,9 +565,8 @@ async function clientStep(io, opts, client, claude, key, proxy) {
     return;
   }
   if (client === 'claude-desktop') {
-    out(`  Claude Desktop: install the extension cheap-eyes-<version>.mcpb from ${RELEASES_URL}; its settings ask for the key, the folders and a proxy.`);
-    out('  Or add this to claude_desktop_config.json (Settings > Developer > Edit Config):');
-    for (const l of jsonBlock(key, proxy).split('\n')) out(`  ${l}`);
+    out(`  Claude Desktop: install the extension cheap-eyes-<version>.mcpb from ${RELEASES_URL} (${DESKTOP_INSTALL}); its settings ask for the key, the folders and a proxy.`);
+    out('  If its settings dialog was closed with Cancel, the extension stays off until "Folders to read" is set: Settings -> Desktop app -> Extensions -> cheap-eyes -> Configure.');
     return;
   }
   if (client === 'other') {

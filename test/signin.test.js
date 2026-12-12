@@ -17,7 +17,7 @@ import { capAction } from '../src/actions.js';
 import { answerPage as pageOf, keySettingsUrl, listenForCode } from '../src/pkce.js';
 import { eyesRun } from '../src/run.js';
 import { createServer } from '../src/server.js';
-import { keyPath, login, logout, readStoredKey, resetSignIns, resolveKey, startSignIn, storeKey } from '../src/signin.js';
+import { keyPath, login, logout, NO_LIMIT_LINE, readStoredKey, resetSignIns, resolveKey, signInNoticeFor, startSignIn, storeKey } from '../src/signin.js';
 import { eyesStats } from '../src/stats.js';
 import { CLI_ARGS, isolatedEnv, tmpDir } from './helpers.js';
 import { openRouterStub, STUB_KEY } from './openrouter-stub.js';
@@ -176,7 +176,7 @@ test('the browser answer: the key is stored owner-only, the next call uses it, a
   // The page comes once the key is stored, and says so.
   const page = await answerWithPage(link);
   assert.equal(page.status, 200);
-  assert.match(page.body, /<h1>Signed in \u2014 key stored<\/h1><p>You can close this tab and go back to the chat\.<\/p>/);
+  assert.match(page.body, /<h1>Signed in \u2014 key stored<\/h1><p>You can close this tab and go back to the chat\. Note: this key has no spending limit: set one at openrouter\.ai -&gt; Keys -&gt; cheap-eyes \(it is the real ceiling\)\.<\/p>/);
   const done = await held(waiting.finished);
   assert.deepEqual(done, { ok: true, file: keyPath(s.stateDir) });
   assert.equal(readStoredKey(s.stateDir), STUB_KEY);
@@ -195,10 +195,18 @@ test('the browser answer: the key is stored owner-only, the next call uses it, a
   const stats = await eyesStats({}, s.ctx, s.deps);
   assert.match(stats, new RegExp(`^key source: stored file ${keyPath(s.stateDir).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')} \\(from the sign-in\\)$`, 'm'));
   assert.match(stats, /^key: limit none/m);
+  // The first answer after the sign-in says it is done and that the key has no limit, once.
+  assert.match(stats, /^eyes_stats\nOpenRouter sign-in done: the key is stored in .*openrouter-key\.\nTell the user: this key has no spending limit: set one at openrouter\.ai -> Keys -> cheap-eyes \(it is the real ceiling\)\.\n/);
+  assert.equal(stats.split(NO_LIMIT_LINE).length, 2, 'the no-limit line once');
+  const again = await eyesStats({}, s.ctx, s.deps);
+  assert.doesNotMatch(again, /sign-in done/);
+  assert.match(again, /^key: limit none.*\nthis key has no spending limit: set one at openrouter\.ai -> Keys -> cheap-eyes \(it is the real ceiling\)$/m);
   const cfg = await checkConfig({ env: isolatedEnv(s.d, { CHEAP_EYES_STATE_DIR: s.stateDir }), cwd: s.d, homedir: s.d });
   assert.match(cfg.text, /^openrouter key: set \(stored file .* \(from the sign-in\)\)$/m);
+  // Who can open the key file: on Windows the real access list (src/file-access.js).
+  assert.match(cfg.text, process.platform === 'win32' ? /^key file: {7}this user and SYSTEM only \(inheritance off\)$/m : /^key file: {7}this user only \(mode 600\)$/m);
 
-  const outputs = [first, stats, r.header, cfg.text, ...s.logs, ...fs.readdirSync(s.ctx.resultsDir).map((n) => fs.readFileSync(path.join(s.ctx.resultsDir, n), 'utf8'))];
+  const outputs = [first, stats, again, r.header, cfg.text, ...s.logs, ...fs.readdirSync(s.ctx.resultsDir).map((n) => fs.readFileSync(path.join(s.ctx.resultsDir, n), 'utf8'))];
   for (const o of outputs) assert.ok(!o.includes(STUB_KEY), `key found in: ${o.slice(0, 200)}`);
   assert.ok(!fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8').includes(STUB_KEY));
   assert.deepEqual(s.logs, [`cheap-eyes: OpenRouter sign-in done; key stored in ${keyPath(s.stateDir)}`]);
@@ -343,7 +351,7 @@ test('cheap-eyes login: the link, the browser answer, the key stored; the key is
   const text = lines.join('\n');
   assert.match(text, /Signed in: key stored in .*openrouter-key\./);
   assert.match(text, /The key stored before is no longer used, but it still exists in your OpenRouter account/);
-  assert.ok(text.includes(`WARNING: this key has no spending limit. Set a limit on this key: it is the real spending ceiling: ${keySettingsUrl(STUB_KEY)}`));
+  assert.ok(text.includes(`WARNING: this key has no spending limit: set one at openrouter.ai -> Keys -> cheap-eyes (it is the real ceiling). The key's page: ${keySettingsUrl(STUB_KEY)}`));
   assert.ok(!text.includes(STUB_KEY) && !text.includes(OTHER_KEY));
 });
 
@@ -587,4 +595,19 @@ test('the browser page: plain text escaped in HTML; "still finishing" when the e
   const late = await getPage(`http://127.0.0.1:${slow.port}/callback?code=c2&state=s2`);
   assert.match(late.body, /<h1>Still finishing<\/h1><p>cheap-eyes is still finishing the sign-in: check the chat\.<\/p>/);
   assert.equal(pageOf({ ok: true, what: 'key received' }, 'the terminal').includes('<h1>Signed in — key received</h1>'), true);
+});
+
+test('after a sign-in from the chat the next eyes_run answer starts with "done" and the no-limit line, once', async () => {
+  const s = setup();
+  const link = linkOf(await message(run(s)));
+  const waiting = await startSignIn({ stateDir: s.stateDir, fetch: s.deps.fetch, env: {} });
+  await answerWithPage(link);
+  assert.equal((await held(waiting.finished)).ok, true);
+  // server.js puts this before the eyes_run header; only where the chat signs in.
+  assert.equal(signInNoticeFor({ ...s.ctx, chatSignIn: false }), null);
+  assert.equal(signInNoticeFor(s.ctx), `OpenRouter sign-in done: the key is stored in ${keyPath(s.stateDir)}.\nTell the user: this key has no spending limit: set one at openrouter.ai -> Keys -> cheap-eyes (it is the real ceiling).`);
+  assert.equal(signInNoticeFor(s.ctx), null, 'said once');
+  // A key from the environment without a limit: the line without the label.
+  const stats = await eyesStats({}, s.ctx, { ...s.deps, env: { CHEAP_EYES_OPENROUTER_KEY: ENV_KEY } });
+  assert.match(stats, /^this key has no spending limit: set one at openrouter\.ai -> Keys \(it is the real ceiling\)$/m);
 });

@@ -35,7 +35,7 @@ export function printWarnings(warnings, name) {
 }
 
 function unsupported(label, name) {
-  return new InputError(`unsupported format: ${label} — ${READS} (${name})`, { reason: `unsupported format: ${label}` });
+  return new InputError(`unsupported format: ${label} - ${READS} (${name})`, { reason: `unsupported format: ${label}` });
 }
 
 /** A DoclinesError as the InputError the caller sees; anything else is returned as is. */
@@ -48,11 +48,11 @@ export function toInputError(e, { name, config }) {
       return e.label ? unsupported(e.label, name) : new InputError(e.message, { reason: e.reason ?? undefined });
     case 'not_allowed':
       if (SPREADSHEETS.has(e.format)) {
-        return new InputError(`unsupported format: ${e.label} — spreadsheets are not read: tables need exact lookups, use grep or code (${name})`, { reason: `unsupported format: ${e.label}` });
+        return new InputError(`unsupported format: ${e.label} - spreadsheets are not read: tables need exact lookups, use grep or code (${name})`, { reason: `unsupported format: ${e.label}` });
       }
       return unsupported(e.label, name);
     case 'encrypted':
-      return new InputError(`encrypted document — cheap-eyes cannot read password-protected files (${name})`, { reason: 'encrypted document' });
+      return new InputError(`encrypted document - cheap-eyes cannot read password-protected files (${name})`, { reason: 'encrypted document' });
     case 'damaged':
       if (e.detail) console.error(`cheap-eyes: extraction failed: ${name}: ${e.detail}`);
       // "damaged OLE compound file" and the like are refused as formats, as in 0.2.

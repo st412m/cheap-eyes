@@ -18,7 +18,7 @@ export const eyesRunInput = z.strictObject({
   schema: z
     .union([z.record(z.string(), z.unknown()), z.string()])
     .optional()
-    .describe('mode schema: {"field": "number — description", "list": [{...}]}; max 60 fields, depth 4'),
+    .describe('mode schema: {"field": "number - description", "list": [{...}]}; max 60 fields, depth 4'),
   model: z
     .string()
     .min(1)

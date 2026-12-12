@@ -411,7 +411,7 @@ test('inside the Docker image a path outside /input is refused with the mount to
   try {
     await srv.request('initialize', INIT);
     const r = await srv.request('tools/call', { name: 'eyes_run', arguments: { mode: 'grep', files: [path.join(d, 'x.md')], grep: { pattern: 'x' } } });
-    assert.match(r.result.content[0].text, /outside read roots: .*x\.md; read roots: .*input\. To add one: mount a folder of the host under .*input \(docker run -v \/folder\/on\/host:.*input\/name:ro, or a volumes: line in compose\.yaml\)/);
+    assert.match(r.result.content[0].text, /outside read roots: .*x\.md; read roots: .*input\. To add its folder: mount a folder of the host under .*input \(docker run -v \/folder\/on\/host:.*input\/name:ro, or a volumes: line in compose\.yaml\)/);
   } finally {
     await srv.stop();
   }

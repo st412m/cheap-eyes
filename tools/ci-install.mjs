@@ -213,7 +213,7 @@ assert.equal(read(files.cursor + '.cheap-eyes.bak'), originals.cursor);
 // Claude Desktop: skipped for the extension; the old entry of this install gone, nothing else changed.
 assert.equal(read(files.desktop), desktopCleaned);
 assert.equal(read(files.desktop + '.cheap-eyes.bak'), originals.desktop);
-assert.match(out1, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead \u2014 https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v[\d.]+\/cheap-eyes-[\d.]+\.mcpb/);
+assert.match(out1, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead - https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v[\d.]+\/cheap-eyes-[\d.]+\.mcpb/);
 assert.match(out1, /removed this install's cheap-eyes entry from .*claude_desktop_config\.json \(other entries and the app's settings kept; backup: /);
 // The proxy flag: https_proxy in the settings file, the login never printed.
 assert.equal(json(settingsFile).https_proxy, PROXY);

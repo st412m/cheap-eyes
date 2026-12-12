@@ -163,24 +163,37 @@ export function capAction(loaded = {}) {
   return 'run `cheap-eyes set max_price_usd_per_mtok <in> <out>` (USD per 1M tokens, e.g. `cheap-eyes set max_price_usd_per_mtok 1 4`) and restart the server';
 }
 
-// read_roots: the same order, worded for adding a folder; when the default project
-// folder was refused, why, and the other way to get one.
-export function rootsAction(loaded = {}, delimiter = path.delimiter) {
+// A folder as one shell word: double quotes for PowerShell or cmd, single quotes for sh,
+// only when it needs them.
+export function shellWord(s, platform = process.platform) {
+  if (platform === 'win32') return /^[A-Za-z0-9_.:\\/-]+$/.test(s) ? s : `"${s}"`;
+  return /^[A-Za-z0-9_.,:/@%+=-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+// read_roots: the same order, worded for adding a folder (`dir`, when the refusal knows
+// it); when the default project folder was refused, why, and the other way to get one.
+// For a local install the command names the launcher of the install scripts.
+export function rootsAction(loaded = {}, delimiter = path.delimiter, dir = null, { command = cliCommand(), platform = process.platform } = {}) {
   const ui = loaded.settingsUi;
+  const folder = dir ? `the folder ${dir}` : 'a folder';
   if (ui === CONTAINER_UI) {
     const base = loaded.config?.read_roots?.[0] ?? '/input';
+    // A path in a job is a path inside the container: the folder named there means nothing on the host.
     return `mount a folder of the host under ${base} (docker run -v /folder/on/host:${base}/name:ro, or a volumes: line in compose.yaml), ${RECREATE}`;
   }
-  if (ui) return `add a folder to read_roots in ${ui}`;
+  if (ui) return `add ${folder} to read_roots in ${ui}`;
   const src = loaded.sources?.read_roots;
   if (src === `env ${ENV_OF.read_roots}`) {
-    return `add a folder to the environment variable ${ENV_OF.read_roots} (separator "${delimiter}") where the server is started, and restart it`;
+    return `add ${folder} to the environment variable ${ENV_OF.read_roots} (separator "${delimiter}") where the server is started, and restart it`;
   }
-  if (src === 'arguments') return 'add a folder to the arguments the client starts cheap-eyes with, and restart it';
+  if (src === 'arguments') return `add ${folder} to the arguments the client starts cheap-eyes with, and restart it`;
   const d = loaded.defaultRoot;
   const refused = d && d.path === null ? `the project folder ${d.candidate} is not used as a default (${d.reason}): open the client in a project folder, or ` : '';
-  return `${refused}run \`cheap-eyes set read_roots <dir>...\` (the whole list, one folder per argument) and restart the server`;
+  return `${refused}run \`${command} set read_roots --add ${dir ? shellWord(dir, platform) : '<dir>'}\` and restart the server (over stdio: restart the client)`;
 }
+
+// What the agent is told with a path outside the read roots: the boundary is the user's.
+export const ROOTS_BOUNDARY = 'Ask the user to add the folder; do not copy the file elsewhere to get around this.';
 
 // The read roots in force, for refusals: "none" or the list.
 export function rootsInForce(roots) {

@@ -74,7 +74,7 @@ function lexicalCheck(target, writeRoots, platform) {
   const rel = api.relative(api.resolve(root), api.resolve(target));
   const segs = rel.split(/[\\/]+/).filter(Boolean);
   if (segs.length === 0) throw new InputError(`export path is a write root itself: ${target}`);
-  if (segs.some((s) => s.startsWith('.'))) throw new InputError(`export refused: dotfiles and dot-directories (.vault-trash, .vault-policy …) are never written: ${target}`);
+  if (segs.some((s) => s.startsWith('.'))) throw new InputError(`export refused: dotfiles and dot-directories (.vault-trash, .vault-policy ...) are never written: ${target}`);
   return root;
 }
 

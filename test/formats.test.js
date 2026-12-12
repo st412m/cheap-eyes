@@ -112,7 +112,7 @@ test('a spreadsheet is refused with the reason; the skip reason keeps the format
     ['text.xlsx', 'Excel workbook (.xlsx)'],
   ]) {
     await assert.rejects(readSource(path.join(FX, file), { name: file, config: CONFIG }), (e) => {
-      assert.equal(e.message, `unsupported format: ${label} — spreadsheets are not read: tables need exact lookups, use grep or code (${file})`);
+      assert.equal(e.message, `unsupported format: ${label} - spreadsheets are not read: tables need exact lookups, use grep or code (${file})`);
       assert.equal(e.reason, `unsupported format: ${label}`);
       return true;
     });
@@ -123,7 +123,7 @@ test('a damaged OLE file is refused as a format, without a library message', asy
   const d = tmpDir();
   fs.writeFileSync(path.join(d, 'cut.doc'), fx('text.doc').subarray(0, 1024));
   await assert.rejects(readSource(path.join(d, 'cut.doc'), { name: 'cut.doc', config: CONFIG }), (e) => {
-    assert.equal(e.message, `unsupported format: damaged OLE compound file — ${READS} (cut.doc)`);
+    assert.equal(e.message, `unsupported format: damaged OLE compound file - ${READS} (cut.doc)`);
     assert.equal(e.reason, 'unsupported format: damaged OLE compound file');
     return true;
   });
@@ -132,11 +132,11 @@ test('a damaged OLE file is refused as a format, without a library message', asy
 test('every doclines code maps to the cheap-eyes wording and config keys', () => {
   const map = (code, message, extra = {}) => toInputError(new DoclinesError(code, message, extra), { name: 'f', config: CONFIG });
   const cases = [
-    [map('unsupported', 'unsupported format: Excel binary workbook (.xlsb) (f)', { label: 'Excel binary workbook (.xlsb)' }), `unsupported format: Excel binary workbook (.xlsb) — ${READS} (f)`, 'unsupported format: Excel binary workbook (.xlsb)'],
-    [map('unsupported', 'unsupported format: image (PNG), no OCR (f)', { label: 'image (PNG), no OCR' }), `unsupported format: image (PNG), no OCR — ${READS} (f)`, 'unsupported format: image (PNG), no OCR'],
+    [map('unsupported', 'unsupported format: Excel binary workbook (.xlsb) (f)', { label: 'Excel binary workbook (.xlsb)' }), `unsupported format: Excel binary workbook (.xlsb) - ${READS} (f)`, 'unsupported format: Excel binary workbook (.xlsb)'],
+    [map('unsupported', 'unsupported format: image (PNG), no OCR (f)', { label: 'image (PNG), no OCR' }), `unsupported format: image (PNG), no OCR - ${READS} (f)`, 'unsupported format: image (PNG), no OCR'],
     [map('unsupported', 'charset koi8-u is not available in this Node build (it needs full ICU) (f)', { reason: 'charset not available' }), 'charset koi8-u is not available in this Node build (it needs full ICU) (f)', 'charset not available'],
-    [map('not_allowed', 'format not allowed: OpenDocument spreadsheet (.ods) (f)', { format: 'ods', label: 'OpenDocument spreadsheet (.ods)' }), 'unsupported format: OpenDocument spreadsheet (.ods) — spreadsheets are not read: tables need exact lookups, use grep or code (f)', 'unsupported format: OpenDocument spreadsheet (.ods)'],
-    [map('encrypted', 'encrypted document: password-protected files are not read (f)'), 'encrypted document — cheap-eyes cannot read password-protected files (f)', 'encrypted document'],
+    [map('not_allowed', 'format not allowed: OpenDocument spreadsheet (.ods) (f)', { format: 'ods', label: 'OpenDocument spreadsheet (.ods)' }), 'unsupported format: OpenDocument spreadsheet (.ods) - spreadsheets are not read: tables need exact lookups, use grep or code (f)', 'unsupported format: OpenDocument spreadsheet (.ods)'],
+    [map('encrypted', 'encrypted document: password-protected files are not read (f)'), 'encrypted document - cheap-eyes cannot read password-protected files (f)', 'encrypted document'],
     [map('no_text_layer', 'no usable text layer (scanned PDF?): f', { reason: 'no usable text layer (scanned PDF?)' }), 'no usable text layer (scanned PDF?): f', 'no usable text layer (scanned PDF?)'],
     [map('damaged', 'damaged PDF: f', { reason: 'damaged PDF' }), 'damaged PDF: f', 'damaged PDF'],
     [

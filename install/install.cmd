@@ -2,7 +2,7 @@
 rem Double-click launcher for Windows: runs install.ps1 from the same folder (or, when
 rem this file was downloaded alone, the published one) with the execution policy
 rem bypassed for this one process, then waits so the window stays open.
-rem Arguments go to install.ps1: proxy <url> | uninstall [purge].
+rem Arguments go to install.ps1: proxy <url>, read-roots <dir>[,<dir>] | uninstall [purge].
 setlocal
 set "CE_PS1=%~dp0install.ps1"
 if exist "%CE_PS1%" powershell -NoProfile -ExecutionPolicy Bypass -File "%CE_PS1%" %*

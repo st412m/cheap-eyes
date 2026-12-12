@@ -87,8 +87,18 @@ the next `eyes_run` or `eyes_stats`.
 **Where the key is kept.** The sign-in from the chat and `cheap-eyes login` store the
 key in the state folder, in the file `openrouter-key`
 (`%LOCALAPPDATA%\cheap-eyes\openrouter-key` or
-`~/.local/state/cheap-eyes/openrouter-key`), written with mode 0600 (readable by your
-user only; on Windows the rights of your user profile protect it). `cheap-eyes logout`
+`~/.local/state/cheap-eyes/openrouter-key`), readable by your user only:
+
+- on macOS and Linux the file has mode 0600;
+- on Windows, where the mode does nothing, cheap-eyes turns off the access list the file
+  would inherit from its folder and gives full control to your user and SYSTEM only
+  (`icacls <file> /inheritance:r /grant:r *<your SID>:F *S-1-5-18:F`, before the key is
+  written into it). Without that, other accounts that may read `%LOCALAPPDATA%` could read
+  the key, such as the `CodexSandboxUsers` group Codex adds there.
+
+If that fails, the file is still written, and `cheap-eyes check-config` says
+`key file: NOT protected` with the command that fixes it. Details:
+[key storage](docs/security.md#key-storage). `cheap-eyes logout`
 deletes the file; deleting it by hand works too. The key itself stays valid in your
 OpenRouter account until you revoke it there (`logout` prints the link to its page).
 
@@ -124,11 +134,15 @@ In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
   `export_to`: copies of results inside `write_roots`, listed in `exports.jsonl`.
   `export_retention_days` (default 0 = never) lets the server delete its own unmodified
   exports.
-- **The HTTP token** of `cheap-eyes serve --http`, in the file `token` (mode 0600; on
-  Windows the rights of your user profile protect it).
-- **The OpenRouter key** from the sign-in, in the file `openrouter-key` (mode 0600;
-  see [above](#signing-in-with-openrouter)); only when you signed in from the chat or
-  with `cheap-eyes login`.
+- **The HTTP token** of `cheap-eyes serve --http`, in the file `token`, readable by your
+  user only the same way as the key (mode 0600; on Windows the access list described
+  [above](#signing-in-with-openrouter)).
+- **The OpenRouter key** from the sign-in, in the file `openrouter-key` (see
+  [above](#signing-in-with-openrouter)); only when you signed in from the chat or with
+  `cheap-eyes login`.
+
+Only these two files get their own access list. The other files of the state folder keep
+the access list of the folder they are in.
 
 The settings file is written only by you, `cheap-eyes set`, `cheap-eyes init` (the
 read folders) and the install scripts (`https_proxy`, when you pass a proxy); it never

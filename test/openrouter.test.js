@@ -374,7 +374,7 @@ test('budget refusal names where daily_budget_usd is set and how to change it', 
     /daily_budget_usd comes from env CHEAP_EYES_DAILY_BUDGET_USD; to change it: change the environment variable CHEAP_EYES_DAILY_BUDGET_USD where the server is started/,
   );
   const ui = { ...s.ctx, sources: { daily_budget_usd: 'default' }, settingsUi: 'the app options in Home Assistant' };
-  await refused(eyesRun({ task: 't', mode: 'extract', files: [f] }, ui, deps(s, mock)), /daily_budget_usd is the default; to change it: set daily_budget_usd in the app options in Home Assistant — result /);
+  await refused(eyesRun({ task: 't', mode: 'extract', files: [f] }, ui, deps(s, mock)), /daily_budget_usd is the default; to change it: set daily_budget_usd in the app options in Home Assistant - result /);
 });
 
 test('HTTP 403 on a public catalogue call is the region text with the proxy action; on an authenticated call it is not', async () => {
@@ -606,7 +606,7 @@ test('eyes_stats: today and all-time totals, key status without the label, model
   assert.ok(!out.includes('sk-or-v1-FAK'), 'the key label is never shown');
   assert.match(out, /\ndefaults: extract -> fast, draft -> fast, edits -> fast, schema -> fast \(extract default\)\naccount: 5 models allowed \(GET \/models\/user\)/, 'defaults per mode come first');
   assert.match(out, /fast -> v\/a {2}\(jobs 2, avg cost \$0\.3750/);
-  assert.match(out, /\* v\/a +zdr 2, ctx 16000, max out 2048, in \$0\.1–\$0\.2 \/ out \$0\.3–\$0\.4 per 1M/, 'lowest–highest when the endpoints differ');
+  assert.match(out, /\* v\/a +zdr 2, ctx 16000, max out 2048, in \$0\.1-\$0\.2 \/ out \$0\.3-\$0\.4 per 1M/, 'lowest–highest when the endpoints differ');
   assert.match(out, /v\/b +zdr 1, ctx 64000, max out 8192, in \$0\.5 \/ out \$1 per 1M/, 'one price when they do not');
   assert.match(out, /pricey -> NO USABLE ID/);
   assert.match(out, /ghost -> v\/tiny/, 'the table screens endpoints and price; context is checked per job');
@@ -636,7 +636,7 @@ test('account: every id blocked → refused naming the ids, no model call', asyn
   const mock = mockFetch(() => assert.fail('no chat call expected'), { user: ['x/free-text'] });
   await refused(
     eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock)),
-    /^no usable model for alias fast: v\/a, v\/b: blocked by the account's guardrails or privacy settings — allow it at openrouter\.ai → Guardrails$/,
+    /^no usable model for alias fast: v\/a, v\/b: blocked by the account's guardrails or privacy settings - allow it at openrouter\.ai -> Guardrails$/,
   );
   assert.equal(mock.chats().length, 0);
 });

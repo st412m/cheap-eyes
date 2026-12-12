@@ -150,7 +150,7 @@ test('init for Claude Code: 403 → proxy → restart with the answers; browser 
   assert.match(all, /WARNING: this key has no spending limit\. Set a limit on this key: it is the real spending ceiling\./);
   assert.ok(all.includes(keySettingsUrl(STUB_KEY)));
   assert.match(all, /account: 3 models allowed/);
-  assert.match(all, /not available to this account: vendor\/guarded \(blocked by the account's guardrails or privacy settings — allow it at openrouter\.ai → Guardrails\)/);
+  assert.match(all, /not available to this account: vendor\/guarded \(blocked by the account's guardrails or privacy settings - allow it at openrouter\.ai -> Guardrails\)/);
   assert.match(all, /pinned: vendor\/small-a, vendor\/small-b; cap in \$1 \/ out \$4 per 1M/);
   assert.ok(fs.existsSync(pinPath(s.state)));
 

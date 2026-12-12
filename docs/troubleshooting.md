@@ -92,6 +92,9 @@ placeholder counts as not set), else from the key a sign-in stored in the state 
   terminal) gets the result.
 - **No link, only proxy advice.** OpenRouter refused the request made before the link;
   see [above](#openrouter-answers-403-access-denied-by-security-policy).
+- **"this key has no spending limit"**: the key made by the sign-in has none, and
+  OpenRouter's sign-in cannot set one. Open openrouter.ai -> Keys, find the key
+  labelled `cheap-eyes` and set a limit; `eyes_stats` stops saying it then.
 - **The stored key was refused** (*the OpenRouter key stored in … was refused by
   OpenRouter (HTTP 401; revoked or deleted?)*): the key was revoked or deleted on
   openrouter.ai. Sign in again with the link in the same answer, or `cheap-eyes login`.
@@ -110,12 +113,41 @@ a supervisor or container log shows it.
 
 ## A file is refused: no read roots, or outside read roots
 
-*outside read roots: <path>; read roots: <list or none>. To add one: …* The action
-depends on the setup: `cheap-eyes set read_roots <dir>...`, the client's arguments, the
-extension's folders, a mount under `/input` in Docker. When the project folder was not
-taken as a default, the text says why (it is the home folder, contains it, or is a
-drive root): open the client in a project folder, or name folders. URLs work without
-any read root. See [default read root](configuration.md#default-read-root).
+The read roots are the folders the server may read; by default, on stdio, the project
+folder of the client. A path elsewhere is refused, for example:
+
+```text
+outside read roots: C:\Users\me\AppData\Local\Temp\big.log; read roots: C:\Users\me\project. To add its folder: run `C:\Users\me\AppData\Local\Programs\cheap-eyes\cheap-eyes.cmd set read_roots --add C:\Users\me\AppData\Local\Temp` and restart the server (over stdio: restart the client). Ask the user to add the folder; do not copy the file elsewhere to get around this.
+```
+
+- **The command** names the folder of the refused file (the base of a glob) and, for an
+  install made by the install scripts, the launcher with its full path (as
+  `& "<path>"` in PowerShell when the path has spaces); otherwise `cheap-eyes`. Run it, then restart the client. `--add` keeps the folders already in
+  the list; `--remove <dir>` takes one out.
+- **The agent is told to ask you**, not to copy the file into a folder it can read: the
+  boundary is yours to move. If an agent copies files around it anyway, tell it to stop
+  and add the folder.
+- **Once `read_roots` is set**, the project folder is no longer read by default: add it
+  too if it should stay readable.
+- **Other setups** name their own way: the extension's folders in Claude Desktop, the
+  environment variable `CHEAP_EYES_READ_ROOTS`, the client's arguments, a mount under
+  `/input` in Docker.
+- **The project folder was not taken as a default** when it is the home folder,
+  contains it, or is a drive root; the text says why: open the client in a project
+  folder, or name folders.
+- URLs work without any read root. See
+  [default read root](configuration.md#default-read-root) and
+  [`cheap-eyes set`](configuration.md#cheap-eyes-set).
+
+## `check-config` says `key file: NOT protected`
+
+The file with the stored OpenRouter key (or `token file:`, the HTTP token) can be opened
+by more than your user. On Windows the line names why (*it inherits its folder's access
+list*, *also open to …*) and ends with the icacls command that fixes it; run it as
+printed. Signing in again (`cheap-eyes login`) also writes the file with the right
+access list. A file written by a build before this check, or where icacls failed (a file
+system without access lists), shows this. On macOS and Linux the fix is `chmod 600`.
+See [key storage](security.md#key-storage).
 
 ## The install script stops, or skips a client
 
@@ -160,7 +192,7 @@ The [install scripts](installation.md#install-scripts) print `cheap-eyes install
 
   Add the server by hand ([manual install](installation.md#manual-install-without-scripts));
   the summary prints the JSON block when no client was found.
-- **`Claude Desktop: skipped: install the cheap-eyes extension (.mcpb) instead — …`.**
+- **`Claude Desktop: skipped: install the cheap-eyes extension (.mcpb) instead - …`.**
   Always, by design: Claude Desktop runs cheap-eyes as the extension, on its own Node.js,
   which does not run an entry that starts another Node.js. Install the `.mcpb` from the
   link (see [Claude Desktop](installation.md#claude-desktop)). Below it, *removed this

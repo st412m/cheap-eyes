@@ -204,7 +204,7 @@ export async function pickModels({ zdr, allowed, accountKnown, cap, runProbe, no
   if (cands.length === 0) {
     const onlyFree = listCandidates(zdr, allowed, cap, { free: true }).length > 0;
     throw new InputError(
-      `no model to pick: no ZDR text model${accountKnown ? ' the account allows' : ''} has context ≥ ${MIN_CONTEXT}, max output ≥ ${MIN_MAX_OUT} (or none given) and a paid endpoint within ${capText(cap)}${onlyFree ? '; free variants (:free, or $0 endpoints) match but are not picked: they are rate-limited and come and go' : ''}${note}; ${CHOOSE_YOURSELF}`,
+      `no model to pick: no ZDR text model${accountKnown ? ' the account allows' : ''} has context >= ${MIN_CONTEXT}, max output >= ${MIN_MAX_OUT} (or none given) and a paid endpoint within ${capText(cap)}${onlyFree ? '; free variants (:free, or $0 endpoints) match but are not picked: they are rate-limited and come and go' : ''}${note}; ${CHOOSE_YOURSELF}`,
     );
   }
   const probes = [];
