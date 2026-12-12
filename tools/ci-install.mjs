@@ -1,7 +1,7 @@
 // End-to-end check of the install scripts (install/) in a sandbox home folder: the CI
 // job "install" runs it on Linux, macOS and Windows.
 //
-//   node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node]
+//   node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node] [--from-pwsh]
 //
 // HOME / USERPROFILE / LOCALAPPDATA / APPDATA point into a temporary folder; fake
 // `claude` and `codex` commands on PATH record their arguments and keep their entry the
@@ -20,6 +20,10 @@
 // --download-node: no Node on PATH for the scripts, so they download it from nodejs.org
 // (the musl build on Alpine) and check it against SHASUMS256.txt; the `codex` command is left out, so the Codex
 // config file is edited directly.
+//
+// --from-pwsh (Windows): the first run starts powershell.exe from PowerShell 7 (pwsh), as a
+// person at a pwsh prompt does. powershell.exe then inherits PowerShell 7's PSModulePath
+// (printed first), where 0.4.0 failed at Get-FileHash (test/install-ps51.test.js).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,11 +35,16 @@ const ROOT = path.join(import.meta.dirname, '..');
 const WIN = process.platform === 'win32';
 const args = process.argv.slice(2);
 const download = args.includes('--download-node');
+const fromPwsh = args.includes('--from-pwsh');
 const given = args.find((a) => !a.startsWith('--'));
 const packed = (dir) => fs.readdirSync(dir).filter((n) => /^cheap-eyes-.*\.tgz$/.test(n)).map((n) => path.join(dir, n));
 const tgz = given && fs.existsSync(given) && fs.statSync(given).isDirectory() ? packed(given)[0] : given;
 if (!tgz || !fs.existsSync(tgz)) {
-  console.error('usage: node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node]');
+  console.error('usage: node tools/ci-install.mjs <cheap-eyes-x.y.z.tgz | folder with one> [--download-node] [--from-pwsh]');
+  process.exit(2);
+}
+if (fromPwsh && !WIN) {
+  console.error('--from-pwsh is for Windows');
   process.exit(2);
 }
 
@@ -177,6 +186,11 @@ function run(label, command, argv, input = '') {
 function runScript(label, mode, extra = []) {
   const dir = path.join(ROOT, 'install');
   if (mode === 'script') {
+    if (WIN && fromPwsh) {
+      const quote = (a) => `'${a.replaceAll("'", "''")}'`;
+      run(`${label}: PSModulePath of powershell.exe started from pwsh`, 'pwsh', ['-NoProfile', '-Command', "powershell.exe -NoProfile -Command '$env:PSModulePath'"]);
+      return run(label, 'pwsh', ['-NoProfile', '-Command', `& powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${[path.join(dir, 'install.ps1'), ...extra].map(quote).join(' ')}; exit $LASTEXITCODE`]);
+    }
     if (WIN) return run(label, 'powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'install.ps1'), ...extra]);
     return run(label, 'sh', [path.join(dir, 'install.sh'), ...extra]);
   }

@@ -93,7 +93,7 @@ key in the state folder, in the file `openrouter-key`
 - on Windows, where the mode does nothing, cheap-eyes turns off the access list the file
   would inherit from its folder and gives full control to your user and SYSTEM only
   (`icacls <file> /inheritance:r /grant:r *<your SID>:F *S-1-5-18:F`, before the key is
-  written into it). Without that, other accounts that may read `%LOCALAPPDATA%` could read
+  written into it), and removes any other account the file names itself. Without that, other accounts that may read `%LOCALAPPDATA%` could read
   the key, such as the `CodexSandboxUsers` group Codex adds there.
 
 If that fails, the file is still written, and `cheap-eyes check-config` says

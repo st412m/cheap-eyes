@@ -3,6 +3,7 @@
 // state check-config shows. The calls are checked with a fake runner everywhere; the real
 // access list only on Windows, the real mode only on POSIX.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -17,14 +18,17 @@ const ENV = { SystemRoot: 'C:\\Windows' };
 const WHOAMI = `"homedesk\\someone","${SID}"\r\n`;
 
 // A fake runner: whoami answers the SID; icacls /save writes `sddl` as icacls does
-// (UTF-16LE with a BOM); any other icacls call answers `status`.
+// (UTF-16LE with a BOM), the next of a list on each call (the last one repeats); any
+// other icacls call answers `status`.
 function fakeRun({ sddl = `D:PAI(A;;FA;;;SY)(A;;FA;;;${SID})`, status = 0, whoami = WHOAMI } = {}) {
   const calls = [];
+  const lists = [sddl].flat();
   const run = (file, args) => {
     calls.push({ file, args });
     if (file.endsWith('whoami.exe')) return { status: 0, stdout: whoami, stderr: '' };
     if (args[1] === '/save') {
-      fs.writeFileSync(args[2], Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${path.basename(args[0])}\r\n${sddl}\r\n`, 'utf16le')]));
+      const list = lists.length > 1 ? lists.shift() : lists[0];
+      fs.writeFileSync(args[2], Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${path.basename(args[0])}\r\n${list}\r\n`, 'utf16le')]));
       return { status: 0, stdout: '', stderr: '' };
     }
     return { status, stdout: status ? '' : 'processed file', stderr: status ? 'C:\\x: \u041e\u0442\u043a\u0430\u0437\u0430\u043d\u043e \u0432 \u0434\u043e\u0441\u0442\u0443\u043f\u0435.' : '' };
@@ -39,12 +43,50 @@ test('icacls call: inheritance off, full control for the user and SYSTEM, both b
     args: ['C:\\Users\\me\\AppData\\Local\\cheap-eyes\\openrouter-key', '/inheritance:r', '/grant:r', `*${SID}:F`, '*S-1-5-18:F'],
   });
   assert.equal(icaclsCommandLine('C:\\a b\\key', SID), `icacls "C:\\a b\\key" /inheritance:r /grant:r "*${SID}:F" "*S-1-5-18:F"`);
+  assert.equal(icaclsCommandLine('C:\\k', SID, ['BA', 'S-1-5-21-9-9-9-1003']), `icacls "C:\\k" /inheritance:r /remove:g "*BA" "*S-1-5-21-9-9-9-1003" /grant:r "*${SID}:F" "*S-1-5-18:F"`);
   const { run, calls } = fakeRun();
   assert.deepEqual(restrictToOwner('C:\\s\\key', { platform: 'win32', env: ENV, run }), { ok: true });
-  assert.deepEqual(calls, [
+  // Then the list is read back.
+  assert.deepEqual(calls.slice(0, 2), [
     { file: 'C:\\Windows\\System32\\whoami.exe', args: ['/user', '/fo', 'csv', '/nh'] },
     { file: 'C:\\Windows\\System32\\icacls.exe', args: ['C:\\s\\key', '/inheritance:r', '/grant:r', `*${SID}:F`, '*S-1-5-18:F'] },
   ]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].args.slice(0, 2), ['C:\\s\\key', '/save']);
+});
+
+// GitHub's Windows runner, 0.4.0 CI: the user is the built-in Administrator (RID 500),
+// which SDDL prints as LA, and the new file came with its own entries for
+// Administrators and SYSTEM, which /inheritance:r does not take away.
+const ADMIN_SID = 'S-1-5-21-305700462-3032579219-2959144209-500';
+const ADMIN_WHOAMI = `"runner\\runneradmin","${ADMIN_SID}"\r\n`;
+const RUNNER_SDDL = 'D:PAI(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;LA)';
+
+test('restrictToOwner: entries the file had of its own are removed after the icacls call; the user may be printed as LA (RID 500)', () => {
+  const { run, calls } = fakeRun({ sddl: [RUNNER_SDDL, 'D:PAI(A;;FA;;;SY)(A;;FA;;;LA)'], whoami: ADMIN_WHOAMI });
+  assert.deepEqual(restrictToOwner('C:\\s\\key', { platform: 'win32', env: ENV, run }), { ok: true });
+  const icacls = calls.filter((c) => c.file.endsWith('icacls.exe')).map((c) => (c.args[1] === '/save' ? 'save' : c.args));
+  assert.deepEqual(icacls, [['C:\\s\\key', '/inheritance:r', '/grant:r', `*${ADMIN_SID}:F`, '*S-1-5-18:F'], 'save', ['C:\\s\\key', '/remove:g', '*BA'], 'save']);
+  // Still there after the removal, or the read-back failing: not ok, and why.
+  const stuck = restrictToOwner('C:\\s\\key', { platform: 'win32', env: ENV, run: fakeRun({ sddl: RUNNER_SDDL, whoami: ADMIN_WHOAMI }).run });
+  assert.deepEqual(stuck, { ok: false, error: 'NOT protected: also open to Administrators (BA)' });
+  const removeFails = fakeRun({ sddl: RUNNER_SDDL, whoami: ADMIN_WHOAMI });
+  const rf = restrictToOwner('C:\\s\\key', { platform: 'win32', env: ENV, run: (f, a) => (a[1] === '/remove:g' ? { status: 5, stdout: '', stderr: 'denied' } : removeFails.run(f, a)) });
+  assert.deepEqual(rf, { ok: false, error: 'icacls /remove:g failed (exit code 5: denied)' });
+  const noRead = restrictToOwner('C:\\s\\key', { platform: 'win32', env: ENV, run: (f, a) => (a[1] === '/save' ? { status: 2, stdout: '', stderr: 'gone' } : fakeRun().run(f, a)) });
+  assert.deepEqual(noRead, { ok: false, error: 'its access list could not be read back (icacls failed (exit code 2: gone))' });
+});
+
+test('fileAccess on the runner: LA is the user (RID 500); an own entry of Administrators is reported, and the fix removes it', () => {
+  const opts = (sddl) => ({ platform: 'win32', env: ENV, run: fakeRun({ sddl, whoami: ADMIN_WHOAMI }).run });
+  assert.deepEqual(fileAccess('C:\\s\\key', opts('D:PAI(A;;FA;;;SY)(A;;FA;;;LA)')), { ok: true, text: 'this user and SYSTEM only (inheritance off)', fix: null });
+  assert.equal(
+    fileAccessLine('C:\\s\\key', opts(RUNNER_SDDL)),
+    `NOT protected: also open to Administrators (BA); to fix: icacls "C:\\s\\key" /inheritance:r /remove:g "*BA" /grant:r "*${ADMIN_SID}:F" "*S-1-5-18:F"`,
+  );
+  // For any other user LA is the built-in Administrator: another account.
+  const other = fileAccess('C:\\s\\key', { platform: 'win32', env: ENV, run: fakeRun({ sddl: `D:PAI(A;;FA;;;SY)(A;;FA;;;${SID})(A;;FR;;;LA)` }).run });
+  assert.equal(other.text, 'NOT protected: also open to LA');
 });
 
 test('icacls or whoami failing: not ok, with an ASCII reason; nothing is run off Windows', () => {
@@ -99,7 +141,7 @@ test('fileAccess on Windows: protected, inherited, or open to another account; t
   assert.equal(inherited.text, "NOT protected: it inherits its folder's access list; also open to S-1-5-21-9-9-9-1003, Administrators (BA)");
   assert.equal(inherited.fix, `icacls "C:\\s\\key" /inheritance:r /grant:r "*${SID}:F" "*S-1-5-18:F"`);
   const other = fileAccessLine('C:\\s\\key', { platform: 'win32', env: ENV, run: fakeRun({ sddl: `D:PAI(A;;FA;;;SY)(A;;FA;;;${SID})(A;;FR;;;WD)` }).run });
-  assert.equal(other, `NOT protected: also open to Everyone (WD); to fix: icacls "C:\\s\\key" /inheritance:r /grant:r "*${SID}:F" "*S-1-5-18:F"`);
+  assert.equal(other, `NOT protected: also open to Everyone (WD); to fix: icacls "C:\\s\\key" /inheritance:r /remove:g "*WD" /grant:r "*${SID}:F" "*S-1-5-18:F"`);
 });
 
 test('real access list (Windows): the stored key and the token are this user and SYSTEM only; a file written plainly is reported with the fix', { skip: process.platform !== 'win32' && 'access lists are Windows only' }, async () => {
@@ -116,6 +158,20 @@ test('real access list (Windows): the stored key and the token are this user and
   const cfg = await checkConfig({ env: isolatedEnv(d, { CHEAP_EYES_STATE_DIR: stateDir }), cwd: d, homedir: d });
   assert.match(cfg.text, /^key file: {7}this user and SYSTEM only \(inheritance off\)$/m);
   assert.match(cfg.text, /^token file: {5}NOT protected: it inherits its folder's access list.*; to fix: icacls ".*token" \/inheritance:r /m);
+});
+
+test('real access list (Windows): a file with an entry of its own for another account is left to the user and SYSTEM by restrictToOwner', { skip: process.platform !== 'win32' && 'access lists are Windows only' }, () => {
+  const d = tmpDir();
+  const f = path.join(d, 'openrouter-key');
+  fs.writeFileSync(f, '');
+  // An explicit entry, as the file of an elevated administrator gets one for Administrators.
+  const g = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe'), [f, '/grant', '*S-1-5-32-545:R'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(g.status, 0, g.stderr);
+  const before = fileAccess(f);
+  assert.equal(before.ok, false);
+  assert.match(before.fix, /^icacls ".*openrouter-key" \/inheritance:r \/remove:g "\*BU" \/grant:r "\*S-1-5-21-[\d-]+:F" "\*S-1-5-18:F"$/);
+  assert.deepEqual(restrictToOwner(f), { ok: true });
+  assert.deepEqual(fileAccess(f), { ok: true, text: 'this user and SYSTEM only (inheritance off)', fix: null });
 });
 
 test('real mode (POSIX): 0600 is this user only; 0644 is reported with chmod', { skip: process.platform === 'win32' && 'file modes do not apply on Windows' }, () => {

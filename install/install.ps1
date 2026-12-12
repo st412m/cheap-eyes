@@ -70,6 +70,24 @@ function Invoke-CheapEyesSetup {
     try { return [version]$v } catch { return $null }
   }
 
+  # SHA-256 of a file, lower-case hex, through .NET. Not Get-FileHash: in Windows
+  # PowerShell 5.1 that is a script function of the Microsoft.PowerShell.Utility module,
+  # loaded on first use from PSModulePath; started from PowerShell 7, powershell.exe
+  # inherits a PSModulePath whose Microsoft.PowerShell.Utility is PowerShell 7's, and
+  # the call fails with "The term 'Get-FileHash' is not recognized". Every command here
+  # is a compiled cmdlet that 5.1 has without loading a module (test/install-ps51.test.js).
+  function Get-Sha256 {
+    param([string]$File)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($File)
+    try {
+      return (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '')
+    } finally {
+      $stream.Dispose()
+      $sha.Dispose()
+    }
+  }
+
   function Get-Text {
     param([string]$Url)
     $c = (Invoke-WebRequest -Uri $Url -UseBasicParsing).Content
@@ -106,7 +124,7 @@ function Invoke-CheapEyesSetup {
         if ($p.Count -eq 2 -and $p[1] -eq "$name.zip") { $want = $p[0].ToLowerInvariant() }
       }
       if (-not $want) { throw "SHASUMS256.txt of $ver lists no $name.zip" }
-      $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+      $got = Get-Sha256 $zip
       if ($got -ne $want) { throw "checksum mismatch for $name.zip (SHASUMS256.txt: $want, download: $got); nothing was installed" }
       Write-Host "Checksum OK (SHA-256 from $Dist/$ver/SHASUMS256.txt)"
       # Unpacked next to the target: a temporary folder may be on another drive.

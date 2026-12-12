@@ -11,7 +11,7 @@
 # data volume, the folders are the mounts under /input.
 services:
   cheap-eyes:
-    image: ghcr.io/st412m/cheap-eyes:0.4.0
+    image: ghcr.io/st412m/cheap-eyes:0.4.1
     restart: unless-stopped
     env_file: .env
     environment:

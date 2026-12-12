@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "cheap-eyes",
   "display_name": "cheap-eyes",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Hands bulk reading to cheap OpenRouter models and checks every quoted line against the source.",
   "long_description": "Claude gives large logs, documents and web pages to a cheap model through OpenRouter (zero-data-retention endpoints only) and gets back quotes and line references that cheap-eyes checks mechanically against the source, after masking secrets. The models are picked and tested on first use within a price cap, and a daily budget limits the spend. Needs an OpenRouter account with credits; set a spending limit on the key.",
   "author": {

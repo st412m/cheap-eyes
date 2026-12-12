@@ -6,7 +6,11 @@
 //   icacls <file> /inheritance:r /grant:r *<user SID>:F *S-1-5-18:F
 // Both are named by SID, as names are localized ("NT AUTHORITY\SYSTEM" is
 // "NT AUTHORITY\СИСТЕМА" on a Russian Windows). The user's SID comes from
-// `whoami /user`. When that fails the file is kept, and check-config says so.
+// `whoami /user`. That call keeps entries the file was given explicitly: a process with
+// an elevated administrator's token, in a folder that passes nothing down, creates files
+// with entries for Administrators and SYSTEM (seen on GitHub's Windows runners). So the
+// list is read back (icacls /save) and any other account is removed (/remove:g). When
+// something fails the file is kept, and check-config says so.
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -16,7 +20,20 @@ import path from 'node:path';
 export const SYSTEM_SID = 'S-1-5-18';
 
 // Well-known SDDL aliases that may show up in a file's access list, for check-config.
+// icacls takes them too: *BA names Administrators.
 const ALIASES = { SY: 'SYSTEM', BA: 'Administrators', BU: 'Users', WD: 'Everyone', AU: 'Authenticated Users', CO: 'CREATOR OWNER', OW: 'OWNER RIGHTS', IU: 'Interactive' };
+
+// How the user may appear in SDDL: the SID, or the alias SDDL prints instead of it. The
+// built-in Administrator account (RID 500: runneradmin on GitHub's runners) is LA, the
+// Guest account (RID 501) LG. (A domain's own RID 500 account is printed by SID, so an
+// LA entry is then the local Administrator, taken for the user here: it is an
+// administrator either way.)
+function userIds(sid) {
+  if (!sid) return [];
+  if (/-500$/.test(sid)) return [sid, 'LA'];
+  if (/-501$/.test(sid)) return [sid, 'LG'];
+  return [sid];
+}
 
 function system32(env) {
   return path.win32.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32');
@@ -52,9 +69,11 @@ export function icaclsCommand(file, userSid, env = process.env) {
   return { file: path.win32.join(system32(env), 'icacls.exe'), args: [file, '/inheritance:r', '/grant:r', `*${userSid}:F`, `*${SYSTEM_SID}:F`] };
 }
 
-// The same, as a person types it in PowerShell or cmd.
-export function icaclsCommandLine(file, userSid) {
-  return `icacls "${file}" /inheritance:r /grant:r "*${userSid}:F" "*${SYSTEM_SID}:F"`;
+// The same, as a person types it in PowerShell or cmd; `remove`: the other accounts the
+// file names explicitly (SIDs or SDDL aliases), which /inheritance:r does not take away.
+export function icaclsCommandLine(file, userSid, remove = []) {
+  const rm = remove.length ? ` /remove:g ${remove.map((s) => `"*${s}"`).join(' ')}` : '';
+  return `icacls "${file}" /inheritance:r${rm} /grant:r "*${userSid}:F" "*${SYSTEM_SID}:F"`;
 }
 
 /**
@@ -75,7 +94,16 @@ export function restrictToOwner(file, { platform = process.platform, env = proce
   const cmd = icaclsCommand(file, sid, env);
   const r = run(cmd.file, cmd.args);
   if (r.status !== 0) return { ok: false, error: `icacls failed (${oneLine(r)})` };
-  return { ok: true };
+  // Read back: entries the file had explicitly are still there.
+  let state = readAccess(file, sid, { env, run });
+  if (state.error) return { ok: false, error: `its access list could not be read back (${state.error})` };
+  if (state.explicitOthers.length) {
+    const rm = run(cmd.file, [file, '/remove:g', ...state.explicitOthers.map((s) => `*${s}`)]);
+    if (rm.status !== 0) return { ok: false, error: `icacls /remove:g failed (${oneLine(rm)})` };
+    state = readAccess(file, sid, { env, run });
+    if (state.error) return { ok: false, error: `its access list could not be read back (${state.error})` };
+  }
+  return state.ok ? { ok: true } : { ok: false, error: state.problem };
 }
 
 /**
@@ -135,6 +163,27 @@ export function parseDacl(sddl) {
 
 const named = (sid) => (ALIASES[sid] ? `${ALIASES[sid]} (${sid})` : sid);
 
+// A file's access list against "the user and SYSTEM only": { ok, problem, explicitOthers }
+// or { error }. explicitOthers: other accounts with an entry of their own (not inherited).
+function readAccess(file, sid, { env, run }) {
+  const r = readSddl(file, { env, run });
+  if (r.error) return { error: r.error };
+  const dacl = parseDacl(r.sddl);
+  if (!dacl) return { error: 'the access list could not be read' };
+  const self = userIds(sid);
+  const isOther = (s) => s !== 'SY' && s !== SYSTEM_SID && !self.includes(s);
+  const allowed = dacl.aces.filter((a) => a.type === 'A');
+  const others = [...new Set(allowed.map((a) => a.sid).filter(isOther))];
+  const explicitOthers = [...new Set(allowed.filter((a) => !/ID/.test(a.flags)).map((a) => a.sid).filter(isOther))];
+  const inherited = allowed.some((a) => /ID/.test(a.flags));
+  if (dacl.protected && !inherited && !others.length && sid && allowed.some((a) => self.includes(a.sid))) return { ok: true, problem: null, explicitOthers };
+  const why = [];
+  if (!dacl.protected || inherited) why.push("it inherits its folder's access list");
+  if (others.length) why.push(`also open to ${others.map(named).join(', ')}`);
+  if (!sid) why.push("the current user's SID is unknown");
+  return { ok: false, problem: `NOT protected: ${why.join('; ') || 'the current user has no entry'}`, explicitOthers };
+}
+
 /**
  * Who can open a secret file, for check-config: { ok, text, fix }. `ok` is true when
  * only the current user (and SYSTEM, on Windows) has access.
@@ -152,22 +201,10 @@ export function fileAccess(file, { platform = process.platform, env = process.en
     return { ok: false, text: `NOT protected: mode ${mode} lets other users read it`, fix: `chmod 600 '${file}'` };
   }
   const sid = currentUserSid({ env, run });
-  const fix = sid ? icaclsCommandLine(file, sid) : null;
-  const r = readSddl(file, { env, run });
-  if (r.error) return { ok: false, text: `unknown: ${r.error}`, fix };
-  const dacl = parseDacl(r.sddl);
-  if (!dacl) return { ok: false, text: 'unknown: the access list could not be read', fix };
-  const allowed = dacl.aces.filter((a) => a.type === 'A');
-  const others = [...new Set(allowed.map((a) => (a.sid === SYSTEM_SID ? 'SY' : a.sid)).filter((s) => s !== 'SY' && s !== sid))];
-  const inherited = allowed.some((a) => /ID/.test(a.flags));
-  if (dacl.protected && !inherited && !others.length && sid && allowed.some((a) => a.sid === sid)) {
-    return { ok: true, text: 'this user and SYSTEM only (inheritance off)', fix: null };
-  }
-  const why = [];
-  if (!dacl.protected || inherited) why.push("it inherits its folder's access list");
-  if (others.length) why.push(`also open to ${others.map(named).join(', ')}`);
-  if (!sid) why.push("the current user's SID is unknown");
-  return { ok: false, text: `NOT protected: ${why.join('; ') || 'the current user has no entry'}`, fix };
+  const a = readAccess(file, sid, { env, run });
+  if (a.error) return { ok: false, text: `unknown: ${a.error}`, fix: sid ? icaclsCommandLine(file, sid) : null };
+  if (a.ok) return { ok: true, text: 'this user and SYSTEM only (inheritance off)', fix: null };
+  return { ok: false, text: a.problem, fix: sid ? icaclsCommandLine(file, sid, a.explicitOthers) : null };
 }
 
 // One line for check-config: who can open the file and, when that is wrong, the fix.

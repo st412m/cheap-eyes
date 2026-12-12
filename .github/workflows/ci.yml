@@ -84,3 +84,10 @@ jobs:
       # The folder argument: the driver picks the tarball (no bash in the Alpine image).
       - name: Install scripts
         run: node tools/ci-install.mjs . ${{ matrix.node-source != 'system' && '--download-node' || '' }}
+      # install.ps1 under Windows PowerShell 5.1 started from PowerShell 7, as from a pwsh
+      # prompt: powershell.exe inherits PowerShell 7's PSModulePath (0.4.0 failed there at
+      # Get-FileHash). The download path, where the checksum is computed.
+      - name: Install scripts (powershell.exe started from pwsh 7)
+        if: ${{ matrix.os == 'windows-latest' && matrix.node-source == 'download' }}
+        shell: pwsh
+        run: node tools/ci-install.mjs . --download-node --from-pwsh

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.1 — 2026-12-12
+
+### Fixed
+
+- **Windows: the stored OpenRouter key and the HTTP token are now limited to your user
+  and SYSTEM for real.** 0.4.0 turned off the inherited access list of these files but
+  kept entries a file was created with. When cheap-eyes runs with an elevated
+  administrator's rights, a new file can carry its own entry for the Administrators
+  group, and that entry stayed. cheap-eyes now reads the access list back after
+  restricting the file and removes every other account; if that does not work, the key
+  is still stored and the failure is logged. `check-config` also took the built-in
+  Administrator account for a stranger, so it reported `key file: NOT protected` even for
+  a correct file; it now recognizes that account as you, and the fix it prints removes
+  the other accounts too. A key or token written by 0.4.0: run `cheap-eyes check-config`;
+  if it says `NOT protected`, run the command it prints, or sign in again
+  (`cheap-eyes login`, `cheap-eyes token --new`). See
+  [key storage](docs/security.md#key-storage).
+- **The Windows installer no longer fails when started from PowerShell 7.** Started from
+  a PowerShell 7 window (for example through `install.cmd`), Windows PowerShell could not
+  find `Get-FileHash`, and the install stopped right after downloading Node with *The
+  term 'Get-FileHash' is not recognized*. The installer now computes the checksum
+  without it. Nothing changes for an install that already worked.
+
 ## 0.4.0 — 2026-12-12
 
 ### Added

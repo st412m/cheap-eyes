@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-12-12
+
+- No change for Home Assistant: this release fixes two Windows-only problems of the
+  desktop install (who can read the stored key file, and the installer started from
+  PowerShell 7). The app is the same as 0.4.0 apart from the version number.
+
 ## 0.4.0 — 2026-12-12
 
 - **Large logs.** Plain text files (logs, notes, CSV) are read line by line, and `grep`,

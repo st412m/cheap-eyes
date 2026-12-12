@@ -111,3 +111,21 @@ export function docxBytes(paragraphs, { image = null } = {}) {
   if (image) entries.push({ name: 'word/media/image1.png', data: image });
   return storedZip(entries);
 }
+
+// `env` with a PSModulePath as Windows PowerShell 5.1 inherits it when started from
+// PowerShell 7 (pwsh -> node -> powershell.exe in a GitHub Actions step, or a person at a
+// pwsh prompt): first a folder with a Microsoft.PowerShell.Utility module that 5.1 cannot
+// load, as PowerShell 7's is, so 5.1 fails to autoload its own. Returns a new object.
+export function ps7ModuleEnv(box, env) {
+  const dir = path.join(box, 'ps7-modules');
+  const mod = path.join(dir, 'Microsoft.PowerShell.Utility');
+  fs.mkdirSync(mod, { recursive: true });
+  fs.writeFileSync(
+    path.join(mod, 'Microsoft.PowerShell.Utility.psd1'),
+    "@{ ModuleVersion = '7.0.0.0'; CompatiblePSEditions = @('Core'); PowerShellVersion = '3.0'; NestedModules = 'Microsoft.PowerShell.Commands.Utility.dll'; CmdletsToExport = @('Get-FileHash', 'Invoke-WebRequest', 'ConvertFrom-Json', 'Select-Object', 'Write-Host', 'Add-Type', 'Out-String'); FunctionsToExport = @() }\r\n",
+  );
+  const out = { ...env };
+  const key = Object.keys(out).find((k) => k.toLowerCase() === 'psmodulepath') ?? 'PSModulePath';
+  out[key] = [dir, out[key]].filter(Boolean).join(';');
+  return out;
+}

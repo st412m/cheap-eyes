@@ -145,12 +145,17 @@ same way. Who can open the two files:
   Inheritance is off, and only your user and SYSTEM get full control. Both are named by
   SID, because account names are localized (SYSTEM is `NT AUTHORITY\СИСТЕМА` on a
   Russian Windows). Your SID comes from `whoami /user`, and `S-1-5-18` is SYSTEM on
-  every Windows. The Administrators group gets no entry; an administrator can still take
-  ownership of the file. The rename keeps this access list.
+  every Windows. That command keeps the entries a file was created with: a process with
+  an elevated administrator's token, in a folder that passes nothing down, creates files
+  with entries of their own for Administrators and SYSTEM. So cheap-eyes then reads the
+  list back (`icacls <file> /save`) and removes every other account with `/remove:g`.
+  The Administrators group gets no entry; an administrator can still take ownership of
+  the file. The rename keeps this access list.
 - **When that fails** (icacls or whoami missing or refusing, a file system without access
   lists), the file is still written. The server or command logs the failure to stderr,
   and `check-config` shows `key file: NOT protected: …` (or `token file:`) with the
-  command that fixes it. A file written before cheap-eyes did this keeps its old access
+  command that fixes it (with `/remove:g "*<account>"` for each other account the file
+  names itself). A file written before cheap-eyes did this keeps its old access
   list until it is written again (`cheap-eyes login`, `cheap-eyes token --new`) or fixed
   with that command.
 - `check-config` reads the real state every time: `key file: this user and SYSTEM only

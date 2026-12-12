@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { tmpDir } from './helpers.js';
+import { ps7ModuleEnv, tmpDir } from './helpers.js';
 
 const WIN = process.platform === 'win32';
 const SCRIPTS = path.join(import.meta.dirname, '..', 'install');
@@ -84,8 +84,9 @@ function scriptEnv(box, extra = {}) {
   return env;
 }
 
-function runScript(box, args, extra = {}) {
-  const env = scriptEnv(box, extra);
+// wrap: changes the environment, e.g. ps7ModuleEnv.
+function runScript(box, args, extra = {}, wrap = (env) => env) {
+  const env = wrap(scriptEnv(box, extra));
   const r = WIN
     ? spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(SCRIPTS, 'install.ps1'), ...args], { env, cwd: box, encoding: 'utf8', timeout: 180e3, windowsHide: true })
     : spawnSync('sh', [path.join(SCRIPTS, 'install.sh'), ...args], { env, cwd: box, encoding: 'utf8', timeout: 180e3 });
@@ -108,9 +109,10 @@ test('install scripts: the proxy flag runs `set https_proxy <url>` with the inst
   assert.deepEqual(calls.map((c) => c.argv), [['set', 'https_proxy', FAKE_PROXY]]);
   assert.equal(fs.realpathSync.native(calls[0].cwd), fs.realpathSync.native(dir));
 
-  // Without the flag, no set.
+  // Without the flag, no set. On Windows this run has PowerShell 7's module folder first
+  // on PSModulePath, as when powershell.exe is started from pwsh (test/install-ps51.test.js).
   fs.rmSync(path.join(dir, 'calls.jsonl'));
-  const again = runScript(box, [], { CHEAP_EYES_INSTALL_SPEC: tgz });
+  const again = runScript(box, [], { CHEAP_EYES_INSTALL_SPEC: tgz }, WIN ? (env) => ps7ModuleEnv(box, env) : undefined);
   assert.equal(again.status, 0, again.out);
   assert.equal(fs.existsSync(path.join(dir, 'calls.jsonl')), false);
 });
