@@ -5,8 +5,9 @@
 // Headless form: no callback_url (and no state); the page shows the code to paste.
 // The callback listener binds the loopback addresses only (127.0.0.1 and ::1), on a
 // free port, accepts the one callback whose state matches, then closes; it gives up
-// after five minutes. The code is single use and the key is never logged or put into
-// a message.
+// after five minutes. The page the browser gets for the accepted callback waits for the
+// code exchange (`answer`), so it says what really happened. The code is single use and
+// the key is never logged or put into a message or a page.
 import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 
@@ -14,6 +15,8 @@ export const AUTH_URL = 'https://openrouter.ai/auth';
 export const KEY_LABEL = 'cheap-eyes';
 export const CALLBACK_PATH = '/callback';
 export const PKCE_TIMEOUT_MS = 5 * 60e3;
+// How long the browser's page waits for the code exchange before it says "still finishing".
+export const PAGE_WAIT_MS = 20_000;
 
 export function newVerifier() {
   return randomBytes(32).toString('base64url');
@@ -44,8 +47,24 @@ export function keySettingsUrl(key) {
   return `https://openrouter.ai/keys/${createHash('sha256').update(key).digest('hex')}`;
 }
 
+export function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+// Title and text are plain text: escaped here.
 const PAGE = (title, text) =>
-  `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title></head><body style="font-family:sans-serif;max-width:36em;margin:4em auto"><h1>${title}</h1><p>${text}</p></body></html>`;
+  `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body style="font-family:sans-serif;max-width:36em;margin:4em auto"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p></body></html>`;
+
+/**
+ * The page for an accepted callback once the exchange is over: `result` is
+ * { ok: true, what } (what: "key stored", the default, or "key received"),
+ * { ok: false, reason }, or null when the exchange did not finish within the wait.
+ */
+export function answerPage(result, backTo) {
+  if (!result) return PAGE('Still finishing', `cheap-eyes is still finishing the sign-in: check ${backTo}.`);
+  if (result.ok) return PAGE(`Signed in \u2014 ${result.what ?? 'key stored'}`, `You can close this tab and go back to ${backTo}.`);
+  return PAGE('Sign-in failed', `Sign-in failed: ${result.reason}; go back to ${backTo}.`);
+}
 
 // Bind `server` to host:port; resolves the server, rejects with the listen error.
 function listenOn(server, port, host) {
@@ -64,9 +83,11 @@ const NO_IPV6 = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL']);
 const PORT_TRIES = 5;
 
 /**
- * Listen for the callback. Resolves { url, port, hosts, done } once listening: `url` is
- * the callback URL to put into the sign-in link; `done` resolves to the code, or
- * rejects with an Error on timeout or when access was not granted.
+ * Listen for the callback. Resolves { url, port, hosts, done, answer } once listening:
+ * `url` is the callback URL to put into the sign-in link; `done` resolves to the code,
+ * or rejects with an Error on timeout or when access was not granted. `answer(result)`
+ * (see answerPage) gives the browser's page of the accepted callback its text; without
+ * it within `pageWaitMs` the page says the sign-in is still finishing.
  * The URL names localhost, the host the OpenRouter docs list for local callbacks; a
  * browser may resolve it to ::1 or to 127.0.0.1, so both loopbacks listen on the same
  * port (127.0.0.1 alone where there is no IPv6 loopback).
@@ -76,12 +97,16 @@ const PORT_TRIES = 5;
  * `unref`: the listener does not keep the process alive (a server that exits when its
  * client disconnects).
  */
-export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, createServer = http.createServer, backTo = 'the terminal', unref = false } = {}) {
+export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, createServer = http.createServer, backTo = 'the terminal', unref = false, pageWaitMs = PAGE_WAIT_MS } = {}) {
   let finish;
   const done = new Promise((resolve, reject) => {
     finish = { resolve, reject };
   });
   done.catch(() => {});
+  let answer;
+  const answered = new Promise((resolve) => {
+    answer = (result) => resolve(result ?? null);
+  });
   let settled = false;
   let timer = null;
   const servers = [];
@@ -112,8 +137,17 @@ export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, create
       res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Not accepted', 'This answer does not belong to the sign-in that cheap-eyes started.'));
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE('Signed in', `cheap-eyes received the answer. You can close this tab and go back to ${backTo}.`));
+    // No new connections from here on; this one waits for the exchange (bounded).
     end(null, code);
+    let waitTimer;
+    const waited = new Promise((resolve) => {
+      waitTimer = setTimeout(() => resolve(null), pageWaitMs);
+      if (unref) waitTimer.unref?.();
+    });
+    Promise.race([answered, waited]).then((result) => {
+      clearTimeout(waitTimer);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(answerPage(result, backTo));
+    });
   };
   // No new connections; idle ones go now, a page still being sent is finished first.
   function closeAll() {
@@ -160,7 +194,7 @@ export async function listenForCode({ state, timeoutMs = PKCE_TIMEOUT_MS, create
     for (const s of servers) s.unref();
     timer?.unref();
   }
-  return { url: `http://localhost:${port}${CALLBACK_PATH}`, port, hosts, done };
+  return { url: `http://localhost:${port}${CALLBACK_PATH}`, port, hosts, done, answer };
 }
 
 /**

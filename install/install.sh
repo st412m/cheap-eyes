@@ -8,8 +8,11 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh
 #   sh install.sh                     install, or update when run again
+#   sh install.sh --proxy URL         the same, and https_proxy = URL in the settings file
+#                                     (a proxy for OpenRouter, where it refuses the network)
 #   sh install.sh --uninstall         remove the client entries and the install folder
 #   sh install.sh --uninstall --purge also delete the state folder (results, stored key)
+#   curl -fsSL .../install.sh | sh -s -- --proxy http://host:port
 #
 # CHEAP_EYES_INSTALL_SPEC: what npm installs (default cheap-eyes@latest; a .tgz works).
 # Everything runs from main at the end, so a shell reading this from a pipe has the
@@ -216,6 +219,15 @@ install_main() {
   [ -f "$clients" ] || fail "the installed cheap-eyes has no client registration ($clients); it needs cheap-eyes 0.4.0 or newer"
   "$NODE" "$clients" register --dir "$DIR" --node "$NODE" --node-source "$NODE_SOURCE" </dev/null
   code=$?
+  if [ -n "$PROXY" ]; then
+    say ""
+    say "Proxy for OpenRouter: $DIR/cheap-eyes set https_proxy <the --proxy URL>"
+    # In the install folder, so that no cheap-eyes.json of the current folder takes it.
+    if ! (cd "$DIR" && "$DIR/cheap-eyes" set https_proxy "$PROXY" </dev/null); then
+      say "The proxy was not written (see above). Write it later with: $DIR/cheap-eyes set https_proxy <url>"
+      [ "$code" -eq 0 ] && code=1
+    fi
+  fi
   say "Update: run the installer again. Remove: curl -fsSL $SCRIPT_URL | sh -s -- --uninstall (with --purge the state folder and the stored key go too)."
   return $code
 }
@@ -246,22 +258,40 @@ uninstall_main() {
   say "Removed $DIR"
 }
 
+USAGE="usage: install.sh [--proxy <url>] | [--uninstall [--purge]]"
+
 main() {
   MODE=install
   PURGE=
-  for a in "$@"; do
-    case "$a" in
+  PROXY=
+  while [ $# -gt 0 ]; do
+    case "$1" in
       --uninstall | uninstall) MODE=uninstall ;;
       --purge | purge) PURGE=--purge ;;
+      --proxy | proxy)
+        [ $# -ge 2 ] || fail "--proxy needs a URL ($USAGE)"
+        PROXY=$2
+        shift
+        ;;
+      --proxy=*) PROXY=${1#--proxy=} ;;
       -h | --help)
-        say "usage: install.sh [--uninstall [--purge]]"
+        say "$USAGE"
         return 0
         ;;
-      *) fail "unknown argument $a (usage: install.sh [--uninstall [--purge]])" ;;
+      *) fail "unknown argument $1 ($USAGE)" ;;
     esac
+    shift
   done
   [ -n "${HOME:-}" ] || fail "HOME is not set"
   if [ -n "$PURGE" ] && [ "$MODE" = install ]; then fail "--purge goes with --uninstall"; fi
+  # The URL is never printed: it may carry a login.
+  if [ -n "$PROXY" ]; then
+    case "$PROXY" in
+      http://?* | https://?*) ;;
+      *) fail "--proxy: an http:// or https:// URL is needed (http://host:port, or http://<USER>:<PASS>@host:port)" ;;
+    esac
+    [ "$MODE" = install ] || fail "--proxy goes with an install, not with --uninstall"
+  fi
   DIR="$HOME/.local/share/cheap-eyes"
   if [ "$MODE" = uninstall ]; then uninstall_main; else install_main; fi
 }

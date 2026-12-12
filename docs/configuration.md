@@ -44,11 +44,14 @@ means none.
 cheap-eyes set read_roots /home/me/notes /home/me/logs
 cheap-eyes set daily_budget_usd 2
 cheap-eyes set max_price_usd_per_mtok 0.5 2
+cheap-eyes set https_proxy http://proxy.example.com:3128
 cheap-eyes set read_roots
+cheap-eyes set https_proxy ""
 ```
 
 `set <key> <value>...` writes one setting into the settings file (it creates the folder
-and the file); `set <key>` with no value removes the key, so the default applies again.
+and the file); `set <key>` with no value, or one empty value (`""`), removes the key, so
+the default applies again.
 Without a global install, run the same through `npx -y cheap-eyes set …`.
 
 - Settable: every scalar field, `read_roots`, `write_roots` and `deny_globs` (one
@@ -63,6 +66,10 @@ Without a global install, run the same through `npx -y cheap-eyes set …`.
   stdio: restart the client), and warns when an environment variable or the arguments
   override the key.
 - It never takes the OpenRouter key or the HTTP token.
+- `https_proxy` takes one `http://` or `https://` URL, with a login in it when the proxy
+  needs one (`http://<USER>:<PASS>@host:port`). `set` prints it with the login masked
+  (`http://***:***@host:port`), reminds that the file keeps it in plain text, and warns
+  when `CHEAP_EYES_HTTPS_PROXY` or an `HTTPS_PROXY` that Node uses takes precedence.
 - When `CHEAP_EYES_CONFIG` or `./cheap-eyes.json` is the file in force, `set` writes
   that file and says so.
 
@@ -131,6 +138,7 @@ gets the tool list, and every call answers with the error and what to fix.
 | `mask.extra_patterns` | `[]` | Your own regexes, masked as `[token]`. |
 | `hook.max_bytes` | `30720` | Threshold for the [hook](hook.md). |
 | `time.default_tz` | `UTC` | How to read log timestamps that carry no offset. |
+| `https_proxy` | none (direct) | A proxy for the calls to OpenRouter and for fetched `https://` URLs, for where OpenRouter refuses your network: `http://host:port` or `http://<USER>:<PASS>@host:port` (`https://` too). Used by the stdio server, `serve --http`, `login`, `init`, `check-config`, `models` and `bench`, switched on in the process (Node 24.14+) or by a restart with `HTTPS_PROXY` (Node 22.21+). `CHEAP_EYES_HTTPS_PROXY` and an `HTTPS_PROXY` that Node uses take precedence. Shown with the login masked. See [proxy](installation.md#proxy). |
 
 ### Without a price cap
 
@@ -237,8 +245,8 @@ the settings file, `CHEAP_EYES_TEXT_CHARSET_FALLBACK`, or the option
 | `CHEAP_EYES_STATE_DIR` | The state directory; wins over `state_dir` and the default. |
 | `CHEAP_EYES_HTTP_TOKEN` | The token for [HTTP mode](installation.md#http-mode); wins over the saved one. |
 | `CHEAP_EYES_SETTINGS_UI` | Set by a launcher (the Claude Desktop extension, the Docker image, the Home Assistant app): names where a person changes settings, so refusals point there. |
-| `CHEAP_EYES_HTTPS_PROXY` | A proxy passed by a stdio launcher that cannot set `HTTPS_PROXY` itself (the Claude Desktop extension); see [proxy](installation.md#proxy). |
-| `HTTPS_PROXY` / `HTTP_PROXY` + `NODE_USE_ENV_PROXY` | An outbound [proxy](installation.md#proxy) for OpenRouter and for fetched URLs (`HTTP_PROXY` for `http://` URLs). |
+| `CHEAP_EYES_HTTPS_PROXY` | A proxy passed by a stdio launcher that cannot set `HTTPS_PROXY` itself (the Claude Desktop extension); wins over `HTTPS_PROXY` and the `https_proxy` setting. See [proxy](installation.md#proxy). |
+| `HTTPS_PROXY` / `HTTP_PROXY` + `NODE_USE_ENV_PROXY` | An outbound [proxy](installation.md#proxy) for OpenRouter and for fetched URLs (`HTTP_PROXY` for `http://` URLs). An `HTTPS_PROXY` that Node uses wins over the `https_proxy` setting; one it ignores (no `NODE_USE_ENV_PROXY`) does not. |
 
 ## Commands
 
@@ -275,8 +283,9 @@ settings, retention, the models (aliases and defaults, or the pin), the price ca
 limits (documents and URL input included), whether the key is set and where it comes
 from (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from the sign-in)`, or not
 set), whether the HTTP token is set,
-the proxy state and the Node version. It never prints a secret and makes no network
-call. `check-config --live` adds: OpenRouter reachable, the key's status and limit, how
+the proxy state with its source (`env CHEAP_EYES_HTTPS_PROXY`, `env HTTPS_PROXY` or
+`https_proxy in <settings file>`) and the proxy URL with its login masked, and the Node
+version. It never prints a secret and makes no network call. `check-config --live` adds: OpenRouter reachable, the key's status and limit, how
 many models the account allows, whether each pinned id is still usable, and the proxy
 in use; it exits 1 when one of them fails.
 
@@ -284,7 +293,8 @@ in use; it exits 1 when one of them fails.
 
 A wizard on a terminal that prints what it found before each question:
 
-1. the Node version and the proxy state;
+1. the Node version and the proxy state (the `https_proxy` setting is switched on
+   first, when it is set);
 2. whether OpenRouter answers from this network; on HTTP 403 it asks for a proxy and
    continues through it (`--proxy URL` skips the question);
 3. the key: `CHEAP_EYES_OPENROUTER_KEY` when set, otherwise a browser sign-in to

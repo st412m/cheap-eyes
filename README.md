@@ -52,8 +52,10 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
   the key) and `cheap-eyes init` (hands it to your client) sign you in. Give the key
   a spending limit on openrouter.ai: that is the real ceiling.
 - **A proxy, only where OpenRouter refuses your network.** OpenRouter answers HTTP 403
-  to some regions; then the calls need a proxy in another region (`init`, the extension
-  and the Home Assistant app ask for it).
+  to some regions; then the calls need a proxy in another region. The local install
+  takes it with `-Proxy <url>` / `--proxy <url>`, or later with
+  `cheap-eyes set https_proxy <url>`; `init`, the extension and the Home Assistant app
+  ask for it.
 - **A TLS reverse proxy, only for claude.ai.** claude.ai reaches servers on the
   internet only, so it needs the HTTP mode behind your own TLS proxy. Claude Code,
   Claude Desktop and other local clients need nothing of the kind.
@@ -89,9 +91,10 @@ server only, not on the client's machine".
 One command sets everything up. It uses your Node.js when it is 22.21 or newer, and
 otherwise downloads the current Node.js LTS from nodejs.org into the cheap-eyes folder,
 checked against the release's SHA-256 sums. It installs cheap-eyes from npm into the
-same folder. Then it adds the server to Claude Code, Codex, Claude Desktop and Cursor,
-each only if it is on this computer. No admin rights, no change to your PATH, no key to
-paste: the first tool call signs you in to OpenRouter from the chat
+same folder. Then it adds the server to Claude Code, Codex and Cursor, each only if it
+is on this computer. Claude Desktop is not set up by the installer: it gets the
+[extension](#claude-desktop-the-extension) instead. No admin rights, no change to your
+PATH, no key to paste: the first tool call signs you in to OpenRouter from the chat
 ([below](#first-run-sign-in-from-the-chat)).
 
 Windows, in PowerShell:
@@ -109,6 +112,20 @@ curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/inst
 It prints the Node.js it used, the install folder and what it did in each client. Then
 restart the client and ask it to use cheap-eyes. Run the same command again to update
 cheap-eyes, and the downloaded Node.js with it.
+
+Where OpenRouter refuses your network (HTTP 403 "Access denied by security policy"),
+give the proxy to the installer; it stores it in the settings file as `https_proxy`:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1))) -Proxy http://host:port
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh -s -- --proxy http://host:port
+```
+
+Or set it after the install with `<install folder>/cheap-eyes set https_proxy http://host:port`
+(`http://<USER>:<PASS>@host:port` when the proxy needs a login), then restart the client.
 
 **Without a terminal**, download the launcher with the download button on its page and
 double-click it. It runs the installer in a window that stays open at the end.
@@ -130,17 +147,19 @@ What it changes:
   `~/.local/share/cheap-eyes` on macOS and Linux. It holds cheap-eyes, and Node.js when
   that was downloaded.
 - **The client entries:** Claude Code through `claude mcp add --scope user`, Codex
-  through `codex mcp add` or `~/.codex/config.toml`, Claude Desktop in
-  `claude_desktop_config.json`, and Cursor in `~/.cursor/mcp.json`. The command in each
-  entry uses absolute paths, because apps such as Claude Desktop do not see your
+  through `codex mcp add` or `~/.codex/config.toml`, and Cursor in `~/.cursor/mcp.json`.
+  The command in each entry uses absolute paths, because apps do not always see your
   shell's PATH. Only the `cheap-eyes` entry (or `cheap-eyes-local`, next to a remote
   `cheap-eyes`) is touched, and a file is copied to `<file>.cheap-eyes.bak` before it is
   changed.
-- **Claude Desktop with the extension:** when the cheap-eyes extension (`.mcpb`) is
-  installed in Claude Desktop, the installer leaves Claude Desktop alone.
-- **Folders for Claude Desktop:** it has no project folder, so name the folders it may
-  read with `<install folder>/cheap-eyes set read_roots <folder>`. The installer prints
-  this command with the real path.
+- **Claude Desktop:** never registered; the installer says *skipped: install the
+  cheap-eyes extension (.mcpb) instead* with the download link. An entry that an
+  earlier version of this installer put into `claude_desktop_config.json` (a
+  `cheap-eyes` or `cheap-eyes-local` server whose command points into the install
+  folder) is removed on install, update and uninstall, after a copy to
+  `claude_desktop_config.json.cheap-eyes.bak`; other servers and the app's own settings
+  in that file are kept as they are.
+- **The settings file**, only with `-Proxy` / `--proxy`: `https_proxy` is written there.
 
 To uninstall, run `install.cmd uninstall` on Windows. On macOS and Linux, run
 `curl -fsSL https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.sh | sh -s -- --uninstall`.
@@ -173,9 +192,7 @@ command = "/usr/local/bin/node"
 args = ["/home/me/.local/share/cheap-eyes/node_modules/cheap-eyes/src/cli.js"]
 ```
 
-Claude Desktop needs at least one folder to read, given after `cli.js`. Its config file
-is `claude_desktop_config.json` (**Settings → Developer → Edit Config**). Cursor uses
-the same block in `~/.cursor/mcp.json`, without the folder:
+Cursor, in `~/.cursor/mcp.json`:
 
 ```json
 {
@@ -183,13 +200,36 @@ the same block in `~/.cursor/mcp.json`, without the folder:
     "cheap-eyes": {
       "command": "C:\\Program Files\\nodejs\\node.exe",
       "args": [
-        "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\node_modules\\cheap-eyes\\src\\cli.js",
-        "C:\\Users\\me\\Documents\\notes"
+        "C:\\Users\\me\\AppData\\Local\\Programs\\cheap-eyes\\node_modules\\cheap-eyes\\src\\cli.js"
       ]
     }
   }
 }
 ```
+
+Claude Desktop: use the [extension](#claude-desktop-the-extension), not a block in
+`claude_desktop_config.json`.
+
+### Claude Desktop: the extension
+
+Claude Desktop runs cheap-eyes as an extension, on its own Node.js; the install scripts
+do not set it up.
+
+1. Download `cheap-eyes-<version>.mcpb` from the
+   [latest release](https://github.com/st412m/cheap-eyes/releases/latest).
+2. In Claude Desktop open **Settings → Desktop app → Extensions** and drag the `.mcpb`
+   file into the window (or open **Advanced settings** and install it from the file).
+   Double-clicking the file works only where `.mcpb` files are associated with Claude
+   Desktop.
+3. Fill in its settings and save. **Folders to read** is required (the form cannot be
+   saved without one); the OpenRouter key is optional (leave it empty to sign in from
+   the chat), and so are the **Proxy** field (empty unless OpenRouter refuses your
+   network) and the two **Price cap** fields
+   ([without a price cap](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#without-a-price-cap)).
+
+If the settings dialog was closed with **Cancel**, the extension is installed but stays
+disabled until **Folders to read** is set: open **Settings → Desktop app → Extensions**,
+click cheap-eyes, then **Configure**, add a folder, save, and switch it on.
 
 ### Other ways
 
@@ -203,14 +243,6 @@ It checks the network (and asks for a proxy where needed), signs you in to OpenR
 in the browser or takes a key, picks the models and runs `claude mcp add` for you. Then
 ask: *"Use eyes_run to list every TODO in the markdown files of this project, with the
 line it's on."*
-
-**Claude Desktop.** Download `cheap-eyes-<version>.mcpb` from the
-[latest release](https://github.com/st412m/cheap-eyes/releases/latest) and open it with
-Claude Desktop. Its settings ask for at least one folder to read (the form cannot be
-saved without one); the OpenRouter key is optional (leave it empty to sign in from the
-chat), and so are the **Proxy** field (empty unless OpenRouter refuses your network)
-and the two **Price cap** fields
-([without a price cap](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#without-a-price-cap)).
 
 **Home Assistant.** Add this repository, install **cheap-eyes**, set `openrouter_key`,
 start it, and copy the connector path from the log (or the token from the
@@ -243,12 +275,21 @@ then `https://<host>/private_<token>/mcp` as a custom connector (see
 
 ### First run: sign in from the chat
 
-A local server (stdio: Claude Code, Claude Desktop, the extension, other local clients)
-that has no OpenRouter key does not fail on the first `eyes_run` or `eyes_stats`: it
-answers at once with a sign-in link for the assistant to show you. Open it, sign in to
-OpenRouter and approve; OpenRouter creates a key labelled `cheap-eyes` for this
-computer, and cheap-eyes stores it in its state folder (readable by your user only).
-Then ask again. The link works for 10 minutes; a later call gets a new one. A key in
+A local server (stdio: Claude Code, Codex, the Claude Desktop extension, other local
+clients) that has no OpenRouter key does not fail on the first `eyes_run` or
+`eyes_stats`: it answers at once with a sign-in link for the assistant to show you.
+Open it, sign in to OpenRouter and approve; OpenRouter creates a key labelled
+`cheap-eyes` for this computer, and cheap-eyes stores it in its state folder (readable
+by your user only). The browser tab then says what happened: *Signed in — key stored*,
+or *Sign-in failed: <reason>; go back to the chat*. Then ask again. The link works for
+10 minutes; a later call gets a new one, and when the last sign-in failed, that answer
+starts with one line saying why.
+
+Before it gives a link, the server makes one cheap request to OpenRouter. When
+OpenRouter refuses this network (HTTP 403 "Access denied by security policy", some
+regions are blocked), there is no link, since the key exchange after the sign-in would
+be refused too: the answer says how to set a proxy for this install
+(`cheap-eyes set https_proxy http://host:port`, then restart the client). A key in
 `CHEAP_EYES_OPENROUTER_KEY` always wins over the stored one. `cheap-eyes logout`
 deletes the stored key (revoke it on openrouter.ai too); `cheap-eyes login` signs in from
 a terminal (`--no-browser`: paste the code, for a machine you reach over SSH). An HTTP
@@ -273,7 +314,10 @@ npx -y cheap-eyes check-config
 `check-config` prints every value in force and where it came from (the file, an
 environment variable, the arguments, a default). The key comes from the env var
 `CHEAP_EYES_OPENROUTER_KEY` or from the sign-in, which stores it in the state folder;
-never from the settings file. Every field, variable and file location:
+never from the settings file. `cheap-eyes set https_proxy http://host:port` stores a
+proxy for OpenRouter (`set https_proxy ""` removes it); `HTTPS_PROXY` or
+`CHEAP_EYES_HTTPS_PROXY` in the environment take precedence, and `check-config` shows
+which one is in force, with any login masked. Every field, variable and file location:
 [configuration](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md).
 
 ## Connecting to claude.ai
@@ -424,12 +468,14 @@ it with `confirm: true`, so it can ask you first. `dry_run` shows the estimate. 
 ## Troubleshooting
 
 - **The installer stops or skips a client.** The last line says why: nodejs.org not
-  reachable, a checksum mismatch, a client not found, the extension already installed
-  in Claude Desktop. See
+  reachable, a checksum mismatch, a client not found. Claude Desktop is always skipped:
+  it takes the [extension](#claude-desktop-the-extension). See
   [the install scripts](https://github.com/st412m/cheap-eyes/blob/main/docs/troubleshooting.md#the-install-script-stops-or-skips-a-client).
 - **OpenRouter answers 403 "Access denied by security policy".** OpenRouter refuses
-  some regions; route the calls through a proxy. The refusal names where to set it in
-  your setup.
+  some regions; route the calls through a proxy. For a local install:
+  `cheap-eyes set https_proxy http://host:port`, then restart the client. The refusal
+  names where to set it in your setup
+  ([details](https://github.com/st412m/cheap-eyes/blob/main/docs/troubleshooting.md#openrouter-answers-403-access-denied-by-security-policy)).
 - **Every tool call answers with a settings error.** The server started in its setup
   state because a setting cannot be used; the message names the setting and the fix.
 - **No model passes the pick.** The refusal names each tried id and why; allow more

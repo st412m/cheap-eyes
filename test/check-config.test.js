@@ -140,13 +140,13 @@ test('check-config reads CHEAP_EYES_HTTP_TOKEN as the server does: empty or an u
   assert.ok(!saved.out.includes('FAKE-saved-token'));
 });
 
-test('check-config: proxy direct / set / ignored, never the proxy URL', () => {
+test('check-config: proxy direct / set / ignored; the proxy shown with its login masked', () => {
   const s = setup(({ root }) => ({ read_roots: [root] }));
   const proxy = 'http://FAKE-user:FAKE-pass@proxy.example.com:3128';
   assert.match(run(['check-config'], s.env, s.base).out, /proxy: +direct$/m);
   const on = run(['check-config'], { ...s.env, HTTPS_PROXY: proxy, NODE_USE_ENV_PROXY: '1' }, s.base).out;
-  assert.match(on, /proxy: +HTTPS_PROXY set$/m);
-  assert.ok(!on.includes('proxy.example.com') && !on.includes('FAKE-pass'));
+  assert.match(on, /proxy: +HTTPS_PROXY set \(from env HTTPS_PROXY\): http:\/\/\*\*\*:\*\*\*@proxy\.example\.com:3128$/m);
+  assert.ok(!on.includes('FAKE-user') && !on.includes('FAKE-pass'));
   const off = run(['check-config'], { ...s.env, HTTPS_PROXY: proxy }, s.base).out;
   assert.match(off, /proxy: +direct \(HTTPS_PROXY is set, but without NODE_USE_ENV_PROXY=1 Node ignores it\)/);
   assert.ok(!off.includes('proxy.example.com'));

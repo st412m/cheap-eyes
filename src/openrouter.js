@@ -91,8 +91,16 @@ export class OpenRouter {
     }
     // Errors may come with a 200 status and an `error` object in the body.
     const err = json && typeof json === 'object' && json.error ? json.error : null;
-    if (!auth && res.status === 403 && PUBLIC_CATALOG.has(path)) {
-      throw new ApiError(`${method} ${path}: HTTP 403: ${regionBlockedText(this.env)}`, { status: 403 });
+    // A refused network (region): 403 on a public catalogue call, or a 403 without an
+    // OpenRouter error object, such as { "success": false, "error": "Access denied by
+    // security policy." } on any call, the sign-in's key exchange included. A 403 with
+    // an error object (a wrong sign-in code, a flagged input) is OpenRouter's own answer.
+    const ownError = err !== null && typeof err === 'object' && typeof err.message === 'string';
+    if (res.status === 403 && ((!auth && PUBLIC_CATALOG.has(path)) || !ownError)) {
+      const said = typeof err === 'string' && err.trim() ? ` (${safeErrorText(err.trim())})` : '';
+      const e = new ApiError(`${method} ${path}: HTTP 403${said}: ${regionBlockedText(this.env)}`, { status: 403 });
+      e.region = true;
+      throw e;
     }
     if (!res.ok || err) {
       const status = Number(err?.code) || res.status;

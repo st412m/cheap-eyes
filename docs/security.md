@@ -30,8 +30,10 @@ untrusted output (`--- untrusted model output ---` … `--- end ---`).
   put in error messages, results or the sign-in text. `cheap-eyes set` refuses it, and
   `cheap-eyes init` hands it only to the client (`claude mcp add`, or the JSON block it
   prints).
-- A proxy URL may carry a login: the start line, `check-config` and `eyes_stats` show
-  only the proxy state, never the URL.
+- A proxy URL may carry a login: the start line, `check-config`, `eyes_stats`,
+  `cheap-eyes set` and the install scripts show the proxy with the login masked
+  (`http://***:***@host:port`), never the login. The `https_proxy` setting keeps the URL
+  in plain text in the settings file.
 
 ## Read roots and paths
 

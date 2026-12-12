@@ -254,13 +254,15 @@ progress in chunks until it is done. `eyes_result {id, cancel: true}` aborts it.
 
 ## `eyes_stats`
 
-First what is missing (read roots, the key), each with what to do (on a local server
-without a key, the [sign-in link](installation.md#sign-in-from-the-chat)); then spend and
+When the last sign-in failed, first one line saying why. Then what is missing (read
+roots, the key), each with what to do (on a local server without a key, the
+[sign-in link](installation.md#sign-in-from-the-chat), or proxy advice instead when
+OpenRouter refuses this network); then spend and
 jobs today (UTC day) and all time, by alias and model id (grep jobs as
 `(grep, no model)`), with the probes of the model pick on a line of their own; the
 local budget state; the runtime line (`runtime: Node <version>; proxy: <state>`, with
-the application when the Node is built into one, such as Claude Desktop; never the
-proxy URL); `key source:` (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from
+the application when the Node is built into one, such as Claude Desktop; the proxy with
+where it came from and its login masked); `key source:` (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from
 the sign-in)` or `none`; never the key); the key's status from OpenRouter (`limit`,
 `limit_remaining`, `limit_reset`, `usage_daily`). `models: true` adds the
 [model table](models.md#choosing-models), starting with the default alias per mode or

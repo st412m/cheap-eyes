@@ -6,20 +6,25 @@
 # %LOCALAPPDATA%\Programs\cheap-eyes but the client entries.
 #
 #   irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1 | iex
-#   install.cmd [uninstall [purge]]
-#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Uninstall [-Purge]]
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/st412m/cheap-eyes/main/install/install.ps1))) -Proxy http://host:port
+#   install.cmd [proxy <url>] | [uninstall [purge]]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Proxy <url>] | [-Uninstall [-Purge]]
 #
+# -Proxy writes https_proxy into the settings file (cheap-eyes set https_proxy <url>) for
+# OpenRouter, where it refuses this network; npm and nodejs.org are reached without it.
 # -Uninstall removes the client entries of this install and the install folder; -Purge
 # also deletes the state folder (results, the stored OpenRouter key).
 # CHEAP_EYES_INSTALL_SPEC: what npm installs (default cheap-eyes@latest; a .tgz works).
 param(
   [switch]$Uninstall,
   [switch]$Purge,
-  [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest
+  # Position 0 here keeps every other parameter named-only (install.cmd passes words).
+  [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Rest,
+  [string]$Proxy
 )
 
 function Invoke-CheapEyesSetup {
-  param([bool]$Remove, [bool]$PurgeState)
+  param([bool]$Remove, [bool]$PurgeState, [string]$ProxyUrl)
   $ErrorActionPreference = 'Stop'
   $NodeMin = [version]'22.21.0'
   $Dist = 'https://nodejs.org/dist'
@@ -218,18 +223,53 @@ function Invoke-CheapEyesSetup {
   if (-not (Test-Path $clients)) { throw "the installed cheap-eyes has no client registration ($clients); it needs cheap-eyes 0.4.0 or newer" }
 
   $code = Invoke-Tool $node @($clients, 'register', '--dir', $Dir, '--node', $node, '--node-source', $source)
+  if ($ProxyUrl) {
+    $launcher = Join-Path $Dir 'cheap-eyes.cmd'
+    $entry = Join-Path $Dir 'node_modules\cheap-eyes\src\cli.js'
+    Write-Host ''
+    Write-Host "Proxy for OpenRouter: $launcher set https_proxy <the -Proxy URL>"
+    # The launcher's own command line ("node" "cli.js" %*) without cmd.exe, which would
+    # read & or % in a password of the URL; in the install folder, so that no
+    # cheap-eyes.json of the current folder takes the setting.
+    Push-Location $Dir
+    try {
+      $pc = Invoke-Tool $node @($entry, 'set', 'https_proxy', $ProxyUrl)
+    } finally {
+      Pop-Location
+    }
+    if ($pc -ne 0) {
+      Write-Host "The proxy was not written (see above). Write it later with: & `"$launcher`" set https_proxy <url>"
+      if ($code -eq 0) { $code = $pc }
+    }
+  }
   Write-Host "Update: run the installer again. Remove: install.cmd uninstall, or & ([scriptblock]::Create((irm $ScriptUrl))) -Uninstall (purge / -Purge also deletes the state folder and the stored key)."
   return $code
 }
 
 $ceRemove = $Uninstall.IsPresent
 $cePurge = $Purge.IsPresent
+$ceProxy = $Proxy
 $ceCode = $null
-foreach ($ceArg in $Rest) {
+$ceUsage = 'usage: install.ps1 [-Proxy <url>] | [-Uninstall [-Purge]]'
+# @($null) would be one element: no words, no array.
+$ceRest = @()
+if ($null -ne $Rest) { $ceRest = @($Rest) }
+for ($ceI = 0; $ceI -lt $ceRest.Count; $ceI++) {
+  $ceArg = $ceRest[$ceI]
   if ($ceArg -match '^-{0,2}uninstall$') { $ceRemove = $true }
   elseif ($ceArg -match '^-{0,2}purge$') { $cePurge = $true }
+  elseif ($ceArg -match '^-{0,2}proxy$') {
+    if ($ceI + 1 -ge $ceRest.Count) {
+      Write-Host "cheap-eyes install: -Proxy needs a URL ($ceUsage)"
+      $ceCode = 2
+    } else {
+      $ceI++
+      $ceProxy = $ceRest[$ceI]
+    }
+  }
+  elseif ($ceArg -match '^-{0,2}proxy=(.*)$') { $ceProxy = $Matches[1] }
   else {
-    Write-Host "cheap-eyes install: unknown argument $ceArg (usage: install.ps1 [-Uninstall [-Purge]])"
+    Write-Host "cheap-eyes install: unknown argument $ceArg ($ceUsage)"
     $ceCode = 2
   }
 }
@@ -237,12 +277,23 @@ if ($null -eq $ceCode -and $cePurge -and -not $ceRemove) {
   Write-Host 'cheap-eyes install: -Purge goes with -Uninstall'
   $ceCode = 2
 }
+# The URL is never printed: it may carry a login.
+if ($null -eq $ceCode -and $ceProxy) {
+  $ceUri = $null
+  if (-not [Uri]::TryCreate($ceProxy.Trim(), [UriKind]::Absolute, [ref]$ceUri) -or ($ceUri.Scheme -ne 'http' -and $ceUri.Scheme -ne 'https') -or -not $ceUri.Host) {
+    Write-Host 'cheap-eyes install: -Proxy: an http:// or https:// URL is needed (http://host:port, or http://<USER>:<PASS>@host:port)'
+    $ceCode = 2
+  } elseif ($ceRemove) {
+    Write-Host 'cheap-eyes install: -Proxy goes with an install, not with -Uninstall'
+    $ceCode = 2
+  }
+}
 if ($null -eq $ceCode) {
   $ceProgress = $ProgressPreference
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   try {
-    $ceCode = [int](Invoke-CheapEyesSetup -Remove $ceRemove -PurgeState $cePurge | Select-Object -Last 1)
+    $ceCode = [int](Invoke-CheapEyesSetup -Remove $ceRemove -PurgeState $cePurge -ProxyUrl $ceProxy | Select-Object -Last 1)
   } catch {
     Write-Host "cheap-eyes install: $($_.Exception.Message)"
     $ceCode = 1

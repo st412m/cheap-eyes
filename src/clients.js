@@ -10,10 +10,12 @@
 // only such entries. The server command is absolute (<node> <dir>/.../src/cli.js): GUI
 // clients do not see the PATH of a shell.
 //
-// Claude Desktop: an installed cheap-eyes extension (.mcpb) runs its own copy, so no
-// config entry is added then. Installed extensions are folders in
-// <data dir>/Claude Extensions/<id> and entries of <data dir>/extensions-installations.json;
-// the id of a .mcpb is local.mcpb.<author>.<name> (st412m.cheap-eyes from a directory).
+// Claude Desktop is never registered: it refuses such an entry when it runs servers with
+// its built-in Node ("requires a resolvable entry point"), and an installed extension of
+// the same name collides with it. It has its own way, the cheap-eyes extension (.mcpb).
+// An entry an earlier version of this installer put into claude_desktop_config.json is
+// taken out on install and on uninstall: only that member of mcpServers, the rest of the
+// file (the app's own preferences) byte for byte.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,8 +31,10 @@ export const LOCAL_NAME = 'cheap-eyes-local';
 const NAMES = [NAME, LOCAL_NAME];
 export const BACKUP_SUFFIX = '.cheap-eyes.bak';
 export const RECORD_FILE = 'install.json';
-const EXTENSION_ID_RE = /(^|\.)st412m\.cheap-eyes$/i;
 const RELEASES = 'https://github.com/st412m/cheap-eyes/releases/latest';
+// The extension of a version, as the release attaches it (.github/workflows/mcpb.yml).
+export const mcpbUrl = (version = '<version>') => `https://github.com/st412m/cheap-eyes/releases/download/v${version}/cheap-eyes-${version}.mcpb`;
+export const DESKTOP_SKIP = (version) => `install the cheap-eyes extension (.mcpb) instead \u2014 ${mcpbUrl(version)} (any version: ${RELEASES})`;
 // What the server keeps in a state folder (src/config.js, run.js, usage.js, export.js,
 // pick.js, token.js, signin.js).
 const STATE_ENTRIES = ['results', 'probe', 'usage.jsonl', 'exports.jsonl', 'models.json', 'token', KEY_FILE];
@@ -148,6 +152,78 @@ export function parseJsonConfig(text) {
 
 export function formatJsonConfig({ data, indent, eol }) {
   return JSON.stringify(data, null, indent).replace(/\n/g, eol) + eol;
+}
+
+// ---- JSON text: one member out of the top-level mcpServers, the rest byte for byte ----
+
+function skipWs(t, i) {
+  while (i < t.length && (t[i] === ' ' || t[i] === '\t' || t[i] === '\n' || t[i] === '\r')) i++;
+  return i;
+}
+
+function skipString(t, i) {
+  for (i++; i < t.length; i++) {
+    if (t[i] === '\\') i++;
+    else if (t[i] === '"') return i + 1;
+  }
+  throw new Error('unterminated string');
+}
+
+function skipValue(t, i) {
+  if (t[i] === '"') return skipString(t, i);
+  if (t[i] === '{' || t[i] === '[') {
+    let depth = 0;
+    for (; i < t.length; i++) {
+      if (t[i] === '"') i = skipString(t, i) - 1;
+      else if (t[i] === '{' || t[i] === '[') depth++;
+      else if (t[i] === '}' || t[i] === ']') {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+    }
+    throw new Error('unterminated value');
+  }
+  while (i < t.length && !/[\s,}\]]/.test(t[i])) i++;
+  return i;
+}
+
+// The members of the object that opens at t[open]: { members: [{ key, keyStart, valueStart, valueEnd }], close }.
+function objectMembers(t, open) {
+  const members = [];
+  let i = skipWs(t, open + 1);
+  if (t[i] === '}') return { members, close: i };
+  for (;;) {
+    const keyStart = i;
+    const keyEnd = skipString(t, i);
+    i = skipWs(t, keyEnd) + 1;
+    const valueStart = skipWs(t, i);
+    const valueEnd = skipValue(t, valueStart);
+    members.push({ key: JSON.parse(t.slice(keyStart, keyEnd)), keyStart, valueStart, valueEnd });
+    i = skipWs(t, valueEnd);
+    if (t[i] === ',') i = skipWs(t, i + 1);
+    else if (t[i] === '}') return { members, close: i };
+    else throw new Error('not an object');
+  }
+}
+
+/**
+ * `text` (valid JSON, an object) without the member `name` of its top-level mcpServers:
+ * the member, its comma and the space up to the next member go; every other byte stays.
+ * Returns the text unchanged when there is no such member.
+ */
+export function removeMcpServer(text, name) {
+  const start = skipWs(text, text.charCodeAt(0) === 0xfeff ? 1 : 0);
+  const top = objectMembers(text, start).members.filter((m) => m.key === 'mcpServers').at(-1);
+  if (!top || text[top.valueStart] !== '{') return text;
+  const { members, close } = objectMembers(text, top.valueStart);
+  const k = members.findLastIndex((m) => m.key === name);
+  if (k === -1) return text;
+  let from;
+  let to;
+  if (members.length === 1) [from, to] = [top.valueStart + 1, close];
+  else if (k < members.length - 1) [from, to] = [members[k].keyStart, members[k + 1].keyStart];
+  else [from, to] = [members[k - 1].valueEnd, members[k].valueEnd];
+  return text.slice(0, from) + text.slice(to);
 }
 
 // ---- TOML (Codex): only the [mcp_servers.cheap-eyes] table, line by line ----
@@ -452,32 +528,44 @@ export function desktopDataDirs({ platform = process.platform, env = process.env
   return [api.join(env.XDG_CONFIG_HOME || api.join(homedir, '.config'), 'Claude')];
 }
 
-// The id of an installed cheap-eyes extension in a Claude Desktop data folder, or null.
-export function desktopExtension(dir) {
-  const ids = [];
+/**
+ * Takes this install's cheap-eyes and cheap-eyes-local entries out of one
+ * claude_desktop_config.json, leaving other entries and the app's own settings byte for
+ * byte, with the usual backup. `rec`: the record of an earlier install that created the
+ * file (then a file left with nothing but an empty mcpServers is deleted). Returns null
+ * when there is nothing of this install, else { removed, file, backup, deleted } or
+ * { error }.
+ */
+function removeDesktopEntries(file, dir, rec, platform) {
+  let text;
   try {
-    ids.push(...fs.readdirSync(path.join(dir, 'Claude Extensions')));
-  } catch {
-    // No extensions folder.
+    text = readText(file);
+  } catch (e) {
+    return { file, error: e.code ?? e.message };
   }
-  try {
-    const list = JSON.parse(fs.readFileSync(path.join(dir, 'extensions-installations.json'), 'utf8'))?.extensions;
-    const items = Array.isArray(list) ? list.map((v) => [v?.id, v]) : isObject(list) ? Object.entries(list) : [];
-    for (const [id, v] of items) {
-      if (typeof id === 'string') ids.push(id);
-      if (typeof v?.id === 'string') ids.push(v.id);
-      if (v?.manifest?.name === NAME && v?.manifest?.author?.name === 'st412m') ids.push(typeof v.id === 'string' ? v.id : 'st412m.cheap-eyes');
-    }
-  } catch {
-    // No list, or not readable.
+  if (text === null) return null;
+  const doc = parseJsonConfig(text);
+  if (doc.error) return { file, error: doc.error };
+  const servers = isObject(doc.data.mcpServers) ? doc.data.mcpServers : {};
+  const removed = NAMES.filter((n) => servers[n] && isOurs(servers[n], dir, platform));
+  if (!removed.length) return null;
+  let out = text;
+  for (const n of removed) out = removeMcpServer(out, n);
+  const left = JSON.parse(out.replace(/^\uFEFF/, ''));
+  if (rec?.createdFile && Object.keys(left).every((k) => k === 'mcpServers' && isObject(left[k]) && !Object.keys(left[k]).length)) {
+    fs.rmSync(file, { force: true });
+    return { removed, file, backup: null, deleted: true };
   }
-  return ids.find((id) => EXTENSION_ID_RE.test(id)) ?? null;
+  return { removed, file, backup: writeWithBackup(file, out), deleted: false };
 }
 
-// The data folder Claude Desktop runs with: the first one that holds Chromium's
-// "Local State" file.
-function desktopLiveDir(dirs) {
-  return dirs.find((d) => isFile(path.join(d, 'Local State'))) ?? null;
+const desktopRecordFor = (rec, file) => (rec?.file && path.resolve(rec.file) === path.resolve(file) ? rec : null);
+
+function desktopRemovalNote(r) {
+  if (r.error) return `could not check ${r.file} for an entry of this install: ${r.error}`;
+  const what = `this install's ${r.removed.join(' and ')} entr${r.removed.length === 1 ? 'y' : 'ies'}`;
+  if (r.deleted) return `removed ${what}: deleted ${r.file} (the installer had created it)`;
+  return `removed ${what} from ${r.file} (other entries and the app's settings kept; backup: ${r.backup})`;
 }
 
 // ---- clients ----
@@ -663,18 +751,16 @@ function registerJson(label, file, node, entry, dir, platform, { create }) {
   return { label, status: 'registered', as: place.name, how: `in ${file}`, notes, record: { file, createdFile: text === null, createdKey } };
 }
 
-function registerDesktop(sys, node, entry, dir) {
-  const label = 'Claude Desktop';
-  const dirs = desktopDataDirs(sys);
-  for (const d of dirs) {
-    const id = desktopExtension(d);
-    if (id) return { label, status: 'skipped', why: `the cheap-eyes extension is installed there (${id}); it runs its own copy, so no config entry is added` };
+// Never registered (see the head of this file); an entry of this install from an earlier
+// installer is taken out of every data folder.
+function registerDesktop(sys, node, entry, dir, rec, version) {
+  const notes = [];
+  for (const d of desktopDataDirs(sys)) {
+    const file = path.join(d, 'claude_desktop_config.json');
+    const r = removeDesktopEntries(file, dir, desktopRecordFor(rec, file), sys.platform);
+    if (r) notes.push(desktopRemovalNote(r));
   }
-  const live = desktopLiveDir(dirs);
-  if (!live) return { label, status: 'skipped', why: `not found (no data folder of Claude Desktop). With Claude Desktop, the extension is the simpler way: ${RELEASES} (cheap-eyes-<version>.mcpb)` };
-  const r = registerJson(label, path.join(live, 'claude_desktop_config.json'), node, entry, dir, sys.platform, { create: true });
-  if (r.status === 'registered') r.notes.push('Claude Desktop has no project folder: name the folders it may read (see below)');
-  return r;
+  return { label: 'Claude Desktop', status: 'skipped', why: DESKTOP_SKIP(version), notes, dropRecord: true };
 }
 
 function registerCursor(sys, node, entry, dir) {
@@ -723,28 +809,29 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
   const entry = serverEntry(dir, sys.platform);
   if (!isFile(entry)) return { code: 1, lines: [`cheap-eyes: ${entry} is missing; the package did not install`], results: [] };
   if (!api.isAbsolute(node)) return { code: 1, lines: [`cheap-eyes: the Node path must be absolute: ${node}`], results: [] };
-  const record = readRecord(dir);
-  const results = [];
-  for (const [id, fn] of CLIENTS) {
-    let r;
-    try {
-      r = fn(sys, node, entry, dir);
-    } catch (e) {
-      r = { label: id, status: 'failed', why: e.code ?? e.message };
-    }
-    if (r.record) record.clients[id] = { ...(record.clients[id] ?? {}), ...r.record };
-    results.push(r);
-  }
-  record.node = node;
-  record.entry = entry;
-  fs.writeFileSync(path.join(dir, RECORD_FILE), JSON.stringify(record, null, 2) + '\n');
-  const launcher = writeLauncher(dir, node, entry, sys.platform);
   let version = '?';
   try {
     version = JSON.parse(fs.readFileSync(api.join(dir, 'node_modules', NAME, 'package.json'), 'utf8')).version;
   } catch {
     // Reported as unknown.
   }
+  const record = readRecord(dir);
+  const results = [];
+  for (const [id, fn] of CLIENTS) {
+    let r;
+    try {
+      r = fn(sys, node, entry, dir, record.clients[id], version);
+    } catch (e) {
+      r = { label: id, status: 'failed', why: e.code ?? e.message };
+    }
+    if (r.record) record.clients[id] = { ...(record.clients[id] ?? {}), ...r.record };
+    if (r.dropRecord) delete record.clients[id];
+    results.push(r);
+  }
+  record.node = node;
+  record.entry = entry;
+  fs.writeFileSync(path.join(dir, RECORD_FILE), JSON.stringify(record, null, 2) + '\n');
+  const launcher = writeLauncher(dir, node, entry, sys.platform);
   const lines = [
     '',
     `cheap-eyes ${version} is installed in ${dir}`,
@@ -765,9 +852,10 @@ export function register({ dir, node, nodeSource = 'system', nodeVersion = proce
   }
   lines.push(
     '',
-    'Next: restart the client (Claude Desktop: quit it from the tray or menu bar and start it again), then ask it to use cheap-eyes. With no OpenRouter key yet, the first call shows a sign-in link.',
+    'Next: restart the client, then ask it to use cheap-eyes. With no OpenRouter key yet, the first call shows a sign-in link.',
+    `Claude Desktop: install the extension instead (Settings > Extensions, drag the .mcpb file into the window): ${mcpbUrl(version)}`,
     `Other cheap-eyes commands (login, set, check-config) run as: ${shownPath(launcher, sys.platform)} <command>`,
-    `For example the folders a client without a project folder (Claude Desktop) may read: ${shownPath(launcher, sys.platform)} set read_roots <folder>`,
+    `For example a proxy for OpenRouter, where it refuses your network: ${shownPath(launcher, sys.platform)} set https_proxy http://host:port`,
   );
   if (sys.platform === 'win32' && shownPath(launcher, sys.platform).startsWith('&')) lines.push('(That is the PowerShell form; in cmd leave out the "& ".)');
   return { code: results.some((r) => r.status === 'failed') ? 1 : 0, lines, results };
@@ -935,7 +1023,15 @@ export function unregister({ dir, purge = false, sys = realSys() }) {
   };
   run(() => unregisterCli(sys, { label: 'Claude Code', command: 'claude', found: sys.find('claude'), ...claudeEntries(sys), rec: rec['claude-code'], removeArgs: (n) => ['mcp', 'remove', '--scope', 'user', n], dir }));
   run(() => unregisterCodex(sys, dir, rec.codex));
-  for (const d of desktopDataDirs(sys)) run(() => unregisterJson('Claude Desktop', path.join(d, 'claude_desktop_config.json'), dir, rec['claude-desktop']?.file && path.resolve(rec['claude-desktop'].file) === path.resolve(d, 'claude_desktop_config.json') ? rec['claude-desktop'] : null, sys.platform));
+  for (const d of desktopDataDirs(sys)) {
+    run(() => {
+      const file = path.join(d, 'claude_desktop_config.json');
+      const r = removeDesktopEntries(file, dir, desktopRecordFor(rec['claude-desktop'], file), sys.platform);
+      if (!r) return null;
+      if (r.error) return { label: 'Claude Desktop', status: 'skipped', why: `${file}: ${r.error}` };
+      return { label: 'Claude Desktop', status: 'removed', how: `${r.removed.join(' and ')} ${r.deleted ? `(deleted ${file}, the installer had created it)` : `from ${file}`}`, notes: r.deleted ? [] : [`other entries and the app's settings kept; backup: ${r.backup}`] };
+    });
+  }
   run(() => unregisterJson('Cursor', path.join(cursorDir(sys), 'mcp.json'), dir, rec.cursor, sys.platform));
   const lines = ['', 'Clients:'];
   if (!results.length) lines.push('  no entry of this install was found');

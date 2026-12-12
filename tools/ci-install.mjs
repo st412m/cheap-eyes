@@ -7,7 +7,10 @@
 // `claude` and `codex` commands on PATH record their arguments and keep their entry the
 // way the real ones do. Claude Desktop, Cursor and Codex have config files with
 // unrelated content before the run; Claude Code has a remote cheap-eyes entry, so the
-// install goes next to it as cheap-eyes-local. Checked: entries with absolute paths,
+// install goes next to it as cheap-eyes-local. Claude Desktop is never registered (it
+// gets the .mcpb extension); its config holds an entry an earlier installer wrote, which
+// goes, the rest of that file byte for byte. The first run passes a proxy, which lands
+// in https_proxy of the settings file. Checked: entries with absolute paths,
 // unrelated content and the remote entry kept, backups, a second run that changes
 // nothing, the registered command answering MCP initialize and tools/list over stdio,
 // and an uninstall that leaves every file as it was. The first run is install.ps1 under Windows PowerShell (powershell.exe,
@@ -48,6 +51,8 @@ const roaming = path.join(home, 'AppData', 'Roaming');
 const installDir = WIN ? path.join(local, 'Programs', 'cheap-eyes') : path.join(home, '.local', 'share', 'cheap-eyes');
 const desktopData = WIN ? path.join(roaming, 'Claude') : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Claude') : path.join(home, '.config', 'Claude');
 const stateDir = WIN ? path.join(local, 'cheap-eyes') : path.join(home, '.local', 'state', 'cheap-eyes');
+const settingsFile = WIN ? path.join(roaming, 'cheap-eyes', 'config.json') : path.join(home, '.config', 'cheap-eyes', 'config.json');
+const PROXY = 'http://FAKE-login:FAKE-pass@proxy.test:3128'; // fake, scan-secrets:allow
 
 // ---- the fake client commands ----
 
@@ -121,14 +126,14 @@ const files = {
 const originals = {
   cursor: JSON.stringify({ mcpServers: { other }, 'editor.fontSize': 14 }, null, 2),
   codex: 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other-server"\nargs = ["--flag"]\n',
-  desktop: JSON.stringify({ preferences: { sidebar: true }, mcpServers: { other } }, null, 2),
+  // The app's own settings in its formatting, and an entry of this install from an earlier installer.
+  desktop: `{\n\t"preferences": { "sidebar": true },\n\t"mcpServers": {\n\t\t"other": ${JSON.stringify(other)},\n\t\t"cheap-eyes": ${JSON.stringify({ command: 'old-node', args: [path.join(installDir, 'node_modules', 'cheap-eyes', 'src', 'cli.js')] })}\n\t}\n}\n`,
   claude: JSON.stringify({ numStartups: 3, mcpServers: { other, 'cheap-eyes': remote } }, null, 2),
 };
 for (const [k, text] of Object.entries(originals)) {
   fs.mkdirSync(path.dirname(files[k]), { recursive: true });
   fs.writeFileSync(files[k], text);
 }
-fs.writeFileSync(path.join(desktopData, 'Local State'), '{}');
 
 // ---- the environment of the scripts ----
 
@@ -184,7 +189,8 @@ const json = (f) => JSON.parse(read(f));
 
 // ---- 1: install ----
 
-const out1 = runScript('install', 'script');
+const desktopCleaned = `{\n\t"preferences": { "sidebar": true },\n\t"mcpServers": {\n\t\t"other": ${JSON.stringify(other)}\n\t}\n}\n`;
+const out1 = runScript('install', 'script', WIN ? ['-Proxy', PROXY] : ['--proxy', PROXY]);
 const entry = path.join(installDir, 'node_modules', 'cheap-eyes', 'src', 'cli.js');
 assert.ok(fs.existsSync(entry), `${entry} is missing`);
 const node = json(files.cursor).mcpServers['cheap-eyes']?.command;
@@ -201,12 +207,18 @@ if (download) {
 }
 const want = { command: node, args: [entry] };
 assert.deepEqual(json(files.cursor).mcpServers['cheap-eyes'], want);
-assert.deepEqual(json(files.desktop).mcpServers['cheap-eyes'], want);
 assert.deepEqual(json(files.cursor).mcpServers.other, other);
 assert.equal(json(files.cursor)['editor.fontSize'], 14);
-assert.deepEqual(json(files.desktop).preferences, { sidebar: true });
 assert.equal(read(files.cursor + '.cheap-eyes.bak'), originals.cursor);
+// Claude Desktop: skipped for the extension; the old entry of this install gone, nothing else changed.
+assert.equal(read(files.desktop), desktopCleaned);
 assert.equal(read(files.desktop + '.cheap-eyes.bak'), originals.desktop);
+assert.match(out1, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead \u2014 https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v[\d.]+\/cheap-eyes-[\d.]+\.mcpb/);
+assert.match(out1, /removed this install's cheap-eyes entry from .*claude_desktop_config\.json \(other entries and the app's settings kept; backup: /);
+// The proxy flag: https_proxy in the settings file, the login never printed.
+assert.equal(json(settingsFile).https_proxy, PROXY);
+assert.match(out1, /https_proxy = http:\/\/\*\*\*:\*\*\*@proxy\.test:3128 written to /);
+assert.ok(!out1.includes('FAKE-pass'), 'the proxy login was printed');
 const codexText = read(files.codex);
 assert.ok(codexText.startsWith(originals.codex), 'the Codex config lost its content');
 assert.ok(codexText.includes(`[mcp_servers.cheap-eyes]\ncommand = ${JSON.stringify(node)}\nargs = [${JSON.stringify(entry)}]\n`), codexText);
@@ -217,7 +229,7 @@ assert.deepEqual(json(files.claude).mcpServers, { other, 'cheap-eyes': remote, '
 assert.ok(!calls().some((c) => c.name === 'claude' && c.args[1] === 'remove'), 'the remote cheap-eyes was removed');
 assert.match(out1, /Claude Code: registered as cheap-eyes-local in user scope, through `claude mcp add`\r?\n {4}the cheap-eyes entry is a remote server and stays as it is; files on this computer go through cheap-eyes-local/);
 if (!download) assert.deepEqual(calls().filter((c) => c.name === 'codex').at(-1).args, ['mcp', 'add', 'cheap-eyes', '--', node, entry]);
-for (const label of ['Claude Code', 'Codex', 'Claude Desktop', 'Cursor']) assert.match(out1, new RegExp(`${label}: registered`));
+for (const label of ['Claude Code', 'Codex', 'Cursor']) assert.match(out1, new RegExp(`${label}: registered`));
 assert.match(out1, /Next: restart the client/);
 const launcher = path.join(installDir, WIN ? 'cheap-eyes.cmd' : 'cheap-eyes');
 const version = JSON.parse(read(path.join(installDir, 'node_modules', 'cheap-eyes', 'package.json'))).version;
@@ -235,7 +247,9 @@ const callCount = calls().length;
 const out2 = runScript('install again', 'launcher');
 assert.deepEqual(snapshot(), before);
 assert.equal(calls().length, callCount, 'the second run called a client CLI');
-for (const label of ['Codex', 'Claude Desktop', 'Cursor']) assert.match(out2, new RegExp(`${label}: already registered, nothing changed`));
+for (const label of ['Codex', 'Cursor']) assert.match(out2, new RegExp(`${label}: already registered, nothing changed`));
+assert.match(out2, /Claude Desktop: skipped: install the cheap-eyes extension/);
+assert.doesNotMatch(out2, /removed this install's/);
 assert.match(out2, /Claude Code: already registered as cheap-eyes-local, nothing changed/);
 
 // ---- 3: the registered command answers over stdio ----
@@ -288,7 +302,7 @@ fs.writeFileSync(path.join(stateDir, 'openrouter-key'), 'not-a-real-key');
 const out3 = runScript('uninstall', 'launcher', ['uninstall']);
 assert.ok(!fs.existsSync(installDir), `${installDir} is still there`);
 assert.deepEqual(json(files.cursor), JSON.parse(originals.cursor));
-assert.deepEqual(json(files.desktop), JSON.parse(originals.desktop));
+assert.equal(read(files.desktop), desktopCleaned);
 assert.deepEqual(json(files.claude).mcpServers, { other, 'cheap-eyes': remote });
 assert.equal(read(files.codex), originals.codex);
 assert.deepEqual(calls().filter((c) => c.name === 'claude' && c.args[1] === 'remove').map((c) => c.args), [['mcp', 'remove', '--scope', 'user', 'cheap-eyes-local']]);

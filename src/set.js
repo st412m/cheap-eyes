@@ -5,7 +5,7 @@
 // the environment or stored by the sign-in).
 import fs from 'node:fs';
 import os from 'node:os';
-import { ConfigError, envValue, parseConfig, readSettingsFile, resolveStateDir } from './config.js';
+import { ConfigError, envValue, isHttpUrl, parseConfig, PROXY_URL_RULE, readSettingsFile, resolveStateDir } from './config.js';
 import { pathApi } from './paths.js';
 import { readStoredKey } from './signin.js';
 
@@ -36,10 +36,13 @@ const NUMBERS = new Set([
 const BOOLS = new Set(['allow_raw_model_ids', 'url_input']);
 const STRINGS = new Set(['url_contact', 'text_charset_fallback', 'time.default_tz', 'defaults.extract', 'defaults.draft', 'defaults.edits', 'defaults.schema']);
 
+// A URL that may carry a login: validated without echoing it; "" removes it.
+const PROXY = 'https_proxy';
+
 const CAP = 'max_price_usd_per_mtok';
 const CAP_USAGE = `${CAP} takes two numbers, in then out (USD per 1M tokens): cheap-eyes set ${CAP} <in> <out>; no value removes the cap; ${CAP}.in or .out changes one half of an existing cap`;
 
-export const SETTABLE = [...PATHS, ...PATH_LISTS, ...LISTS, ...NUMBERS, ...BOOLS, ...STRINGS, CAP, 'models.<alias>'];
+export const SETTABLE = [...PATHS, ...PATH_LISTS, ...LISTS, ...NUMBERS, ...BOOLS, ...STRINGS, PROXY, CAP, 'models.<alias>'];
 
 // Keys that name a secret: refused with where the secret belongs instead.
 const SECRET_KEY_RE = /(^|[._])(key|api_key|openrouter_key|openrouter|token|http_token|password|secret)$/i;
@@ -47,6 +50,7 @@ const SECRET_KEY_RE = /(^|[._])(key|api_key|openrouter_key|openrouter|token|http
 function keyKind(key) {
   if (/^models\.[^.]+$/.test(key)) return 'models';
   if (key === CAP) return 'cap';
+  if (key === PROXY) return 'proxy';
   if (PATHS.has(key)) return 'path';
   if (PATH_LISTS.has(key)) return 'path-list';
   if (LISTS.has(key)) return 'list';
@@ -92,6 +96,11 @@ export function settingValue(key, words, { cwd = process.cwd(), platform = proce
     if (words.length !== 2 || !words.every((w) => /^\d+(?:\.\d+)?$/.test(w))) throw new ConfigError(CAP_USAGE);
     return { in: Number(words[0]), out: Number(words[1]) };
   }
+  if (kind === 'proxy') {
+    // The value is never echoed: it may carry a login.
+    if (words.length !== 1 || !isHttpUrl(words[0])) throw new ConfigError(`${key} takes one value that ${PROXY_URL_RULE}; \`set ${key} ""\` removes it`);
+    return words[0].trim();
+  }
   if (words.length !== 1) throw new ConfigError(`${key} takes one value${kind === 'string' ? ' (quote it when it has spaces)' : ''}`);
   const w = words[0];
   if (kind === 'path') return api.resolve(cwd, w);
@@ -110,14 +119,25 @@ export function settingValue(key, words, { cwd = process.cwd(), platform = proce
   return w;
 }
 
+// `set https_proxy ""` (an empty word, as a shell passes "") removes the key.
+function normalizeWords(key, words) {
+  return key === PROXY && words.length === 1 && words[0].trim() === '' ? [] : words;
+}
+
+/** The value of a key as `set` may print it: a proxy with its login masked. */
+export function shownValue(key, value, mask) {
+  return key === PROXY && typeof value === 'string' ? mask(value) : JSON.stringify(value);
+}
+
 /**
  * Apply `set <key> [<words...>]` to the raw settings object; returns a new object.
  * models.<alias>: the ids are replaced; the params of an existing alias are kept,
  * a new alias gets reasoning effort "none" (cheap models spend the output cap on
  * reasoning otherwise). A nested object left empty by a removal is removed too.
  */
-export function applySetting(current, key, words, opts = {}) {
+export function applySetting(current, key, rawWords, opts = {}) {
   const next = structuredClone(current);
+  const words = normalizeWords(key, rawWords);
   const [top, sub] = key.split(/\.(.*)/s);
   if (!words.length) {
     if (!keyKind(key)) throw unknown(key);
@@ -166,7 +186,7 @@ export function writeSetting(file, key, words, { cwd = process.cwd(), platform =
     }
     throw e;
   }
-  return { file, value, removed: !words.length };
+  return { file, value, removed: !normalizeWords(key, words).length };
 }
 
 // The key stored by the sign-in in the state folder these settings use, or null.

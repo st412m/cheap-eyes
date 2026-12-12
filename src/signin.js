@@ -9,13 +9,16 @@
 //
 // The chat sign-in runs only in a server whose ctx has chatSignIn (stdio) and that is
 // not remote: an HTTP server uses the key of whoever runs it. One sign-in per state
-// folder at a time: a call while it waits gets the same link. No text of this module
-// carries the key.
+// folder at a time: a call while it waits gets the same link. A sign-in that did not
+// finish leaves its reason for the next call, which says it first (once). Before a link is
+// handed out, one public request checks that OpenRouter answers this network at all: a
+// refused network (HTTP 403) gets the proxy advice instead of a link that cannot work.
+// No text of this module carries the key, the code or the verifier.
 import fs from 'node:fs';
 import path from 'node:path';
-import { noKeyText } from './actions.js';
+import { noKeyText, regionBlockedText } from './actions.js';
 import { envValue } from './config.js';
-import { OpenRouter } from './openrouter.js';
+import { ApiError, OpenRouter } from './openrouter.js';
 import { askPastedCode, authUrl, challengeOf, exchangeCode, KEY_LABEL, keySettingsUrl, listenForCode, newState, newVerifier } from './pkce.js';
 
 export const KEY_ENV = 'CHEAP_EYES_OPENROUTER_KEY';
@@ -109,6 +112,25 @@ export function chatSignInAllowed(ctx) {
 // ---- the sign-in ----
 
 const pending = new Map(); // state dir → { expiresAt, ready, finished }
+const failures = new Map(); // state dir → the reason the last sign-in did not finish
+
+// A reason as it may be shown: the code and the verifier never appear in it.
+function scrub(text, ...secrets) {
+  let t = String(text ?? '');
+  for (const s of secrets) if (typeof s === 'string' && s.length >= 8) t = t.split(s).join('[redacted]');
+  return t;
+}
+
+/**
+ * The line about the last sign-in for `stateDir` that did not finish, or null; it is
+ * said once, so this forgets it.
+ */
+export function takeSignInFailure(stateDir) {
+  const reason = failures.get(stateDir);
+  if (reason === undefined) return null;
+  failures.delete(stateDir);
+  return `The last OpenRouter sign-in did not finish: ${reason}`;
+}
 
 /**
  * Start a sign-in for `stateDir`, or return the one waiting. Resolves
@@ -141,14 +163,26 @@ export async function startSignIn({
     const url = authUrl({ challenge: challengeOf(verifier), callbackUrl: l.url, state });
     const finished = l.done
       .then(async (code) => {
-        const key = await exchangeCode(new OpenRouter({ fetch, env }), { code, verifier });
-        const file = storeKey(stateDir, key);
+        let file;
+        try {
+          const key = await exchangeCode(new OpenRouter({ fetch, env }), { code, verifier });
+          file = storeKey(stateDir, key);
+        } catch (e) {
+          // The browser's page says why, then the next call does.
+          const reason = scrub(e.message, code, verifier);
+          l.answer?.({ ok: false, reason });
+          throw new Error(reason);
+        }
+        l.answer?.({ ok: true });
         log(`cheap-eyes: OpenRouter sign-in done; key stored in ${file}`);
+        failures.delete(stateDir);
         return { ok: true, file };
       })
       .catch((e) => {
-        log(`cheap-eyes: OpenRouter sign-in not finished: ${e.message}`);
-        return { ok: false, reason: e.message };
+        const reason = scrub(e.message, verifier);
+        log(`cheap-eyes: OpenRouter sign-in not finished: ${reason}`);
+        failures.set(stateDir, reason);
+        return { ok: false, reason };
       })
       .finally(() => {
         if (pending.get(stateDir) === entry) pending.delete(stateDir);
@@ -181,6 +215,11 @@ export async function refusedKeyText(ctx, deps = {}, detail = null) {
 async function browserSignIn(stateDir, io, env, stores) {
   const out = io.out;
   const timeoutMs = io.timeoutMs ?? SIGNIN_TIMEOUT_MS;
+  const refused = await networkRefused({ env, fetch: io.fetch });
+  if (refused) {
+    out(`cheap-eyes: no sign-in link: ${refused}`);
+    return 1;
+  }
   let s;
   try {
     s = await startSignIn({ stateDir, env, fetch: io.fetch, listen: io.listen, timeoutMs, backTo: 'the terminal', unref: false, log: () => {} });
@@ -208,6 +247,11 @@ async function pastedSignIn(stateDir, io, env, stores) {
     out(`cheap-eyes: login --no-browser needs the code pasted on a terminal; set the key in the environment variable ${KEY_ENV} instead.`);
     return 2;
   }
+  const refused = await networkRefused({ env, fetch: io.fetch });
+  if (refused) {
+    out(`cheap-eyes: no sign-in link: ${refused}`);
+    return 1;
+  }
   const verifier = newVerifier();
   out(stores);
   const code = await askPastedCode({ challenge: challengeOf(verifier), out, ask: io.ask });
@@ -229,11 +273,13 @@ export async function login(stateDir, io) {
   const out = io.out;
   const env = io.env ?? process.env;
   const before = readStoredKey(stateDir);
+  failures.delete(stateDir);
   const stores = `OpenRouter then creates a key labelled "${KEY_LABEL}" for this computer; cheap-eyes stores it in ${keyPath(stateDir)} (readable by this user only).`;
   const r = io.noBrowser ? await pastedSignIn(stateDir, io, env, stores) : await browserSignIn(stateDir, io, env, stores);
   if (typeof r === 'number') return r;
   if (!r.ok) {
     out(`cheap-eyes: sign-in not finished: ${r.reason}`);
+    failures.delete(stateDir);
     return 1;
   }
   out(`Signed in: key stored in ${r.file}.`);
@@ -263,9 +309,29 @@ export function logout(stateDir, io) {
   return 0;
 }
 
-// For tests: forget every waiting sign-in (their listeners close on their own timers).
+// For tests: forget every waiting sign-in (their listeners close on their own timers)
+// and every reason kept for the next call.
 export function resetSignIns() {
   pending.clear();
+  failures.clear();
+}
+
+/**
+ * The check before a sign-in link: one unauthenticated request for the public ZDR list
+ * (cached as every catalogue call). Returns the region text when OpenRouter refuses this
+ * network (HTTP 403), else null: any other failure leaves the link to be tried.
+ */
+export async function networkRefused({ env = process.env, fetch = globalThis.fetch } = {}) {
+  try {
+    await new OpenRouter({ fetch, env }).zdrEndpoints();
+    return null;
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e;
+    if (e.status !== 403 || !e.region) return null;
+    // The request and OpenRouter's words ("GET /endpoints/zdr: HTTP 403 (…)"), then what to do.
+    const request = e.message.slice(0, Math.max(0, e.message.indexOf(': OpenRouter refuses'))) || 'HTTP 403';
+    return `OpenRouter refused this computer's request (${request}), so it would refuse the key exchange after the sign-in too. ${regionBlockedText(env)}`;
+  }
 }
 
 /**
@@ -273,22 +339,32 @@ export function resetSignIns() {
  * show, or, when the listener cannot start, how to get a key otherwise. `refused`: the
  * stored key was refused by OpenRouter (HTTP 401).
  */
-export async function signInText(ctx, deps = {}, { refused = false } = {}) {
+export async function signInText(ctx, deps = {}, { refused = false, failure = undefined } = {}) {
   const stateDir = stateDirOf(ctx);
   const now = deps.now ?? (() => Date.now());
+  const env = deps.env ?? process.env;
+  const fetch = deps.fetch ?? globalThis.fetch;
   const why = refused
     ? `the OpenRouter key stored in ${keyPath(stateDir)} was refused by OpenRouter (HTTP 401; revoked or deleted?)`
     : 'no OpenRouter key on this computer yet';
+  // `failure`: null when the caller said it already.
+  const last = failure === undefined ? takeSignInFailure(stateDir) : failure;
+  const head = last ? [last] : [];
+  const blocked = await networkRefused({ env, fetch });
+  if (blocked) {
+    return [...head, `OpenRouter sign-in needed: ${why}, but no sign-in link is given: ${blocked}`, 'Tell the user this; once the proxy is set and the server restarted, ask again and the sign-in link comes.'].join('\n');
+  }
   let s;
   try {
-    s = await startSignIn({ stateDir, env: deps.env ?? process.env, fetch: deps.fetch ?? globalThis.fetch, now, listen: deps.listen, timeoutMs: deps.signInTimeoutMs, log: deps.log });
+    s = await startSignIn({ stateDir, env, fetch, now, listen: deps.listen, timeoutMs: deps.signInTimeoutMs, log: deps.log });
   } catch (e) {
-    return `OpenRouter sign-in needed: ${why}, and the sign-in cannot start here (cannot listen on this computer's loopback address: ${e.code ?? e.message}). Run \`cheap-eyes login\` in a terminal, or: ${noKeyText(deps.env ?? process.env)}`;
+    return [...head, `OpenRouter sign-in needed: ${why}, and the sign-in cannot start here (cannot listen on this computer's loopback address: ${e.code ?? e.message}). Run \`cheap-eyes login\` in a terminal, or: ${noKeyText(env)}`].join('\n');
   }
   const minutes = Math.max(1, Math.ceil((s.expiresAt - now()) / 60e3));
   // The link only, as data for the agent: the key is never part of this text.
   return [
-    `OpenRouter sign-in needed: ${why}. Show the user this link and the two sentences after it:`,
+    ...head,
+    `OpenRouter sign-in needed: ${why}. Show the user ${last ? 'the line above, ' : ''}this link and the two sentences after it:`,
     s.url,
     `Signing in there makes OpenRouter create a key labelled "${KEY_LABEL}" for this computer, which cheap-eyes keeps in its state folder. After signing in, ask again (the link works for ${minutes} more minute${minutes === 1 ? '' : 's'}).`,
   ].join('\n');

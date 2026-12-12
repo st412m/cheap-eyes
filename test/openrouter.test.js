@@ -383,7 +383,7 @@ test('HTTP 403 on a public catalogue call is the region text with the proxy acti
   const plain = new OpenRouter({ fetch: forbidden, env: {} });
   await assert.rejects(plain.zdrEndpoints(), (e) => {
     assert.equal(e.status, 403);
-    assert.match(e.message, /^GET \/endpoints\/zdr: HTTP 403: OpenRouter refuses requests from this network \(some regions are blocked\)\. A proxy is needed: set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the environment of the server and restart it$/);
+    assert.match(e.message, /^GET \/endpoints\/zdr: HTTP 403: OpenRouter refuses requests from this network \(some regions are blocked\)\. A proxy is needed: set a proxy for this install with `\S+ set https_proxy http:\/\/host:port` \(a proxy in a region OpenRouter serves; http:\/\/<USER>:<PASS>@host:port when it needs a login\), then restart the server \(over stdio: restart the client, such as Claude Code, Codex or Claude Desktop\); or set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the environment of the server and restart it$/);
     return true;
   });
   clearCatalogCache();

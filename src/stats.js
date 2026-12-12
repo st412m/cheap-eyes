@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { noKeyText, rootsAction, runtimeLine } from './actions.js';
 import { maxFileBytesNote } from './config.js';
-import { chatSignInAllowed, keyFor, keySourceText, refusedKeyText, signInText } from './signin.js';
+import { chatSignInAllowed, keyFor, keySourceText, refusedKeyText, signInText, takeSignInFailure } from './signin.js';
 import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTime, readPin } from './pick.js';
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
@@ -98,9 +98,13 @@ export async function eyesStats(args, ctx, deps = {}) {
   const agg = aggregate(records, today);
 
   const lines = ['eyes_stats'];
-  // What is missing comes first, each with the action.
+  // A sign-in from the chat that did not finish comes first, said once; then what is
+  // missing, each with the action.
+  const chat = chatSignInAllowed(ctx);
+  const failure = chat ? takeSignInFailure(stateDir) : null;
+  if (failure) lines.push(failure);
   if (config.read_roots.length === 0) lines.push(`missing: read roots — file paths are refused, URLs work; to add one: ${rootsAction(ctx)}`);
-  if (!key) lines.push(`missing: ${chatSignInAllowed(ctx) ? await signInText(ctx, deps) : noKeyText()}`);
+  if (!key) lines.push(`missing: ${chat ? await signInText(ctx, deps, { failure: null }) : noKeyText()}`);
   lines.push(...scopeLines(`today (UTC ${today})`, agg.today));
   lines.push(...scopeLines('all time', agg.all));
 

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-11
+Last updated: 2026-12-12
 
 cheap-eyes has no telemetry, no analytics and no account of its own, and it sends
 nothing to its authors. It connects to two kinds of places only: OpenRouter
@@ -8,6 +8,9 @@ nothing to its authors. It connects to two kinds of places only: OpenRouter
 Everything else it keeps stays on the computer that runs it.
 
 ## What it sends to OpenRouter
+
+What OpenRouter does with what it receives is governed by
+[OpenRouter's privacy policy](https://openrouter.ai/privacy) and its terms.
 
 The model calls go to `https://openrouter.ai/api/v1/chat/completions`, with your key in
 the `Authorization` header. cheap-eyes calls no other host for them and follows no
@@ -39,16 +42,22 @@ the request also carries `max_price`. OpenRouter's context-compression plugin is
 off in every request.
 
 **Other OpenRouter calls** carry none of your content: the public list of
-zero-data-retention endpoints and the public model list (without your key), the list of
-models your key may use, and your key's limit and usage (with your key).
+zero-data-retention endpoints and the public model list (without your key; the endpoint
+list is also read before a sign-in link is shown, to check that OpenRouter answers this
+network), the list of models your key may use, and your key's limit and usage (with your
+key).
 
 `grep` mode and `dry_run` send nothing to a model (`dry_run` reads the public endpoint
 list only). What OpenRouter and the model provider do with a request is governed by
-their own terms; OpenRouter's privacy policy: https://openrouter.ai/privacy.
+their own terms ([OpenRouter's privacy policy](https://openrouter.ai/privacy)).
 
-When you set a proxy (`HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, or the proxy setting of
-the Claude Desktop extension or the Home Assistant app), these connections go through
-it.
+When you set a proxy (`HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, the `https_proxy`
+setting of a local install, or the proxy setting of the Claude Desktop extension or the
+Home Assistant app), these connections go through it. The `https_proxy` setting is
+written by `cheap-eyes set https_proxy <url>` or by the install scripts' `-Proxy` /
+`--proxy`, into the settings file in plain text: a login in the proxy URL is readable by
+whoever can read that file. cheap-eyes shows a proxy only with its login masked
+(`http://***:***@host:port`).
 
 ## Web pages you name
 
@@ -68,9 +77,12 @@ your assistant to show you; `cheap-eyes login` prints the same link in a termina
 `cheap-eyes`; OpenRouter sends the browser back to a listener on this computer's
 loopback address only (127.0.0.1 and ::1), which accepts the one answer that matches and
 then closes (after 10 minutes at the latest for the link from the chat and `login`, 5
-for `init`); the code is exchanged for the key at OpenRouter. With `--no-browser` (`init`
+for `init`); the code is exchanged for the key at OpenRouter, and only then does the
+browser's page say whether the key was stored or why not. With `--no-browser` (`init`
 or `login`) no listener is started: you paste the code the page shows instead. A server
-in HTTP mode never starts a sign-in.
+in HTTP mode never starts a sign-in. When a sign-in from the chat does not finish, the
+server keeps the reason in memory (never the code or the verifier) and says it once, at
+the next `eyes_run` or `eyes_stats`.
 
 **Where the key is kept.** The sign-in from the chat and `cheap-eyes login` store the
 key in the state folder, in the file `openrouter-key`
@@ -118,8 +130,9 @@ In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
   see [above](#signing-in-with-openrouter)); only when you signed in from the chat or
   with `cheap-eyes login`.
 
-The settings file is written only by you, `cheap-eyes set` and `cheap-eyes init` (the
-read folders); it never holds the key. `cheap-eyes hook install` writes one entry into
+The settings file is written only by you, `cheap-eyes set`, `cheap-eyes init` (the
+read folders) and the install scripts (`https_proxy`, when you pass a proxy); it never
+holds the key, but it holds a proxy URL with its login when you put one there. `cheap-eyes hook install` writes one entry into
 Claude Code's `settings.json`. Logs go to the standard error stream only, never to a
 file of their own.
 

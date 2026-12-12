@@ -27,6 +27,18 @@ export const ALLOWED_PARAMS = [
 
 const MB = 1024 * 1024;
 
+// An http:// or https:// URL with a host: what a proxy setting may hold.
+export function isHttpUrl(v) {
+  try {
+    const u = new URL(String(v).trim());
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname !== '';
+  } catch {
+    return false;
+  }
+}
+
+export const PROXY_URL_RULE = 'must be an http:// or https:// URL (http://host:port, or http://<USER>:<PASS>@host:port)';
+
 // `kind`: config-missing | unreadable | json | invalid | env; `envVar`: the variable
 // whose value was refused. Both pick the action text (actions.js).
 export class ConfigError extends Error {
@@ -122,6 +134,16 @@ function makeSchema(platform) {
           if (v.length > 100) ctx.addIssue({ code: 'custom', message: 'at most 100 characters' });
           if (!/^[\x20-\x7e]+$/.test(v)) ctx.addIssue({ code: 'custom', message: 'printable ASCII only (no control characters, CR or LF)' });
           if (/[();]/.test(v)) ctx.addIssue({ code: 'custom', message: 'must not contain "(", ")" or ";"' });
+        }),
+      // A proxy for OpenRouter on a local install: the server, login, init and
+      // check-config switch it on at start. env CHEAP_EYES_HTTPS_PROXY, or an
+      // HTTPS_PROXY Node uses, takes precedence. Empty = none. Never printed with its login.
+      https_proxy: z
+        .string()
+        .optional()
+        .superRefine((v, ctx) => {
+          if (v === undefined || v.trim() === '') return;
+          if (!isHttpUrl(v)) ctx.addIssue({ code: 'custom', message: PROXY_URL_RULE });
         }),
       url_timeout_s: posInt.default(30),
       max_url_bytes: posInt.default(10 * MB),

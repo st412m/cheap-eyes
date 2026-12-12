@@ -12,32 +12,61 @@ client's arguments, or `cheap-eyes set`. Size refusals name the limit to raise i
 
 ## OpenRouter answers 403 "Access denied by security policy"
 
-OpenRouter refuses requests from some regions. On the public catalogue calls the
-refusal reads *OpenRouter refuses requests from this network (some regions are
-blocked). A proxy is needed:* followed by where to set one here:
+OpenRouter refuses requests from some regions. Its answer is HTTP 403 with the body
+`{"success": false, "error": "Access denied by security policy."}`, also for the key
+exchange at the end of a sign-in. Any such 403, on any call, reads *HTTP 403 (Access
+denied by security policy.): OpenRouter refuses requests from this network (some
+regions are blocked). A proxy is needed:* followed by where to set one here:
 
+- local install (stdio server, `cheap-eyes login`, `init`): *set a proxy for this
+  install with `cheap-eyes set https_proxy http://host:port` (a proxy in a region
+  OpenRouter serves; `http://<USER>:<PASS>@host:port` when it needs a login), then
+  restart the server (over stdio: restart the client, such as Claude Code, Codex or
+  Claude Desktop); or set `HTTPS_PROXY=<proxy URL>` and NODE_USE_ENV_PROXY=1 in the
+  environment of the server and restart it*. For an install made by the install scripts the command is the
+  installed launcher with its full path. The installer takes the same proxy with
+  `-Proxy <url>` / `--proxy <url>`;
 - Claude Desktop extension: *fill the Proxy field in the extension settings in Claude
   Desktop*;
 - Home Assistant app: *fill the https_proxy option in the app options in Home
   Assistant*;
 - Docker: *set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the environment of
   the container*;
-- elsewhere: *set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the environment of
-  the server*, or, when `HTTPS_PROXY` is set but Node ignores it, *the proxy is not in
-  use: …* with the reason.
+- `serve --http`: *set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the
+  environment of the server*, or, when `HTTPS_PROXY` is set but Node ignores it, *the
+  proxy is not in use: …* with the reason.
 
-With a proxy already in use the text says the proxy is refused too: use one in another
-region. Elsewhere the error shows up in the failing call, for example `HTTP 403: Access
-denied by security policy` in the `eyes_run` error, or `models: unavailable (…)` and
-`key: status unavailable (…)` in `eyes_stats`. See [proxy](installation.md#proxy).
+With a proxy already in use the text says that proxy is refused too (for the
+`https_proxy` setting: *the proxy in the https_proxy setting (http://host:port) is
+refused too: put a proxy in another region there …*): use one in another region. The
+error shows up in the failing call: the `eyes_run` error, or `models: unavailable (…)`
+and `key: status unavailable (…)` in `eyes_stats`.
+
+**During the sign-in.** Before it gives a sign-in link, a local server without a key
+makes one unauthenticated request; when that gets the 403, there is no link (the key
+exchange would be refused too) and the answer gives the advice above, ending with
+*Tell the user this; once the proxy is set and the server restarted, ask again and the
+sign-in link comes.* `cheap-eyes login` stops the same way with *cheap-eyes: no sign-in
+link: …*. When the 403 comes only at the key exchange, the browser tab says *Sign-in
+failed: POST /auth/keys: HTTP 403 (Access denied by security policy.): …; go back to the
+chat*, and the next `eyes_run` or `eyes_stats` starts with *The last OpenRouter sign-in
+did not finish: …*. In a terminal, `login` prints *cheap-eyes: sign-in not finished: …*.
+
+**After setting the proxy**, restart the client (it starts the stdio server again) and
+run `cheap-eyes check-config`: its proxy line names where the proxy came from, with the
+login masked, such as `HTTPS_PROXY set (from https_proxy in …config.json, switched on in
+this process): http://***:***@proxy.example.com:3128`. `check-config --live` also tries
+OpenRouter through it. See
+[proxy](installation.md#proxy).
 
 ## The proxy of the extension could not be switched on
 
 Every tool call answers *the proxy in CHEAP_EYES_HTTPS_PROXY could not be switched on:*
-with the reason. On a Node without `http.setGlobalProxyFromEnv` (before 24.14) the
+(or *the proxy in the https_proxy setting could not be switched on:*) with the reason. On a Node without `http.setGlobalProxyFromEnv` (before 24.14) the
 server starts itself again with the proxy; when that copy cannot start, or ends before
 it answers, the server stays up in this state instead of exiting. Run cheap-eyes on
-Node 24.14 or newer, or empty the Proxy field to connect directly. `eyes_stats` and the
+Node 24.14 or newer, or empty the Proxy field (`cheap-eyes set https_proxy ""` for the
+setting) to connect directly. `eyes_stats` and the
 start line show the Node version and the proxy state.
 
 ## "OpenRouter key is not set" or "OpenRouter sign-in needed"
@@ -55,6 +84,14 @@ placeholder counts as not set), else from the key a sign-in stored in the state 
   sign-in cannot start here (cannot listen on this computer's loopback address …)*
   means no loopback port could be opened: run `cheap-eyes login --no-browser` in a
   terminal or set the variable.
+- **The last sign-in did not finish.** The browser tab said *Sign-in failed: <reason>*,
+  and the next call starts with *The last OpenRouter sign-in did not finish: <reason>*
+  before the new link. The reason is OpenRouter's answer to the key exchange; for HTTP
+  403 see [above](#openrouter-answers-403-access-denied-by-security-policy). A tab that
+  says *still finishing* means the exchange took over 20 seconds: the chat (or the
+  terminal) gets the result.
+- **No link, only proxy advice.** OpenRouter refused the request made before the link;
+  see [above](#openrouter-answers-403-access-denied-by-security-policy).
 - **The stored key was refused** (*the OpenRouter key stored in … was refused by
   OpenRouter (HTTP 401; revoked or deleted?)*): the key was revoked or deleted on
   openrouter.ai. Sign in again with the link in the same answer, or `cheap-eyes login`.
@@ -120,13 +157,27 @@ The [install scripts](installation.md#install-scripts) print `cheap-eyes install
     of the shell that ran the script; Codex also counts when `~/.codex/config.toml`
     exists.
   - Cursor counts when `~/.cursor` exists.
-  - Claude Desktop counts once it has been started at least once.
 
   Add the server by hand ([manual install](installation.md#manual-install-without-scripts));
   the summary prints the JSON block when no client was found.
-- **`Claude Desktop: skipped: the cheap-eyes extension is installed`.** The extension
-  runs cheap-eyes already. To use the installed copy instead, remove the extension in
-  **Settings → Extensions**, then run the script again.
+- **`Claude Desktop: skipped: install the cheap-eyes extension (.mcpb) instead — …`.**
+  Always, by design: Claude Desktop runs cheap-eyes as the extension, on its own Node.js,
+  which does not run an entry that starts another Node.js. Install the `.mcpb` from the
+  link (see [Claude Desktop](installation.md#claude-desktop)). Below it, *removed this
+  install's cheap-eyes entry from …claude_desktop_config.json (other entries and the
+  app's settings kept; backup: ….cheap-eyes.bak)* means an earlier installer had added
+  one; it is gone now, and nothing else in that file changed. *could not check … for an
+  entry of this install* means the file could not be read or parsed; it is left as it
+  is.
+- **Claude Desktop: the extension is installed but off.** Its settings dialog was closed
+  with **Cancel**, so **Folders to read** is empty. Open **Settings → Desktop app →
+  Extensions**, click cheap-eyes, then **Configure**, add a folder, save, and switch it
+  on.
+- **`-Proxy` / `--proxy` refused.** *-Proxy: an http:// or https:// URL is needed* (or
+  *--proxy: …*) stops the script before it changes anything; *-Proxy goes with an
+  install, not with -Uninstall* likewise. *The proxy was not written (see above)* comes
+  after the install: cheap-eyes is installed, and `cheap-eyes set` printed why above.
+  Run the printed `cheap-eyes set https_proxy <url>` command again.
 - **`registered as cheap-eyes-local`.** Not an error: the client's `cheap-eyes` entry is a
   remote server, so the local install sits next to it under the name `cheap-eyes-local`.
   Both stay connected; the remote one reads files on its server, the local one on this

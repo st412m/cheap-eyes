@@ -6,13 +6,16 @@
 // (Node 24.14+ and 25.4+). Without that function, Node 22.21 or newer starts the server
 // again as a child with HTTPS_PROXY and NODE_USE_ENV_PROXY=1, relaying stdin and stdout
 // through this process. An empty value or a placeholder means no proxy.
+// The https_proxy setting of the settings file (a local install has no launcher that
+// sets variables) goes on the same way, when neither CHEAP_EYES_HTTPS_PROXY nor an
+// HTTPS_PROXY that Node uses is set: those take precedence.
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { PROXY_ENV, VIA_ENV } from './actions.js';
-import { envValue } from './config.js';
+import { PROXY_ENV, PROXY_SETTING, PROXY_SOURCE_ENV, proxyState, VIA_ENV } from './actions.js';
+import { envValue, isHttpUrl } from './config.js';
 
 export { PROXY_ENV, VIA_ENV };
 
@@ -22,36 +25,48 @@ function nodeHasEnvProxy(version) {
   return major > 22 || (major === 22 && minor >= 21);
 }
 
-function isHttpUrl(v) {
-  try {
-    const u = new URL(v);
-    return u.protocol === 'http:' || u.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 // The variables every reader of the proxy looks at: Node's agents, proxyState and the
 // URL fetch. Node prefers the lower-case name when both are set, so both carry the proxy.
-function proxyVars(proxy, via) {
-  return { HTTPS_PROXY: proxy, https_proxy: proxy, NODE_USE_ENV_PROXY: '1', [VIA_ENV]: via };
+// `source`: where a proxy that is not CHEAP_EYES_HTTPS_PROXY came from.
+function proxyVars(proxy, via, source = null) {
+  return { HTTPS_PROXY: proxy, https_proxy: proxy, NODE_USE_ENV_PROXY: '1', [VIA_ENV]: via, ...(source ? { [PROXY_SOURCE_ENV]: source } : {}) };
+}
+
+/** The https_proxy of a loaded config: { url, file } or null. */
+export function settingsProxyOf(loaded) {
+  const url = loaded?.config?.https_proxy;
+  return typeof url === 'string' && url.trim() !== '' ? { url: url.trim(), file: loaded.file ?? null } : null;
 }
 
 /**
- * What a start does about CHEAP_EYES_HTTPS_PROXY:
- *   null — nothing (no proxy, or already switched on);
- *   { mode: 'in-process', vars, setGlobal } — switch it on here (switchOnInProcess);
- *   { mode: 'restart', env } — start again as a child with this environment;
- *   { error } — a value or a Node that cannot be used; the proxy URL never appears in it.
+ * What a start does about CHEAP_EYES_HTTPS_PROXY, or else the https_proxy setting
+ * (`settings`: settingsProxyOf of the loaded config):
+ *   null — nothing (no proxy, already switched on, or an HTTPS_PROXY Node already uses);
+ *   { mode: 'in-process', vars, setGlobal, fromSettings } — switch it on here (switchOnInProcess);
+ *   { mode: 'restart', env, fromSettings } — start again as a child with this environment;
+ *   { error, fromSettings } — a value or a Node that cannot be used; the proxy URL never appears in it.
  * `setGlobal`: http.setGlobalProxyFromEnv, absent before Node 24.14 / 25.4.
  */
-export function launcherProxyPlan(env = process.env, { nodeVersion = process.versions.node, setGlobal = http.setGlobalProxyFromEnv } = {}) {
-  const proxy = envValue(env, PROXY_ENV)?.trim();
-  if (!proxy || env[VIA_ENV]) return null;
-  if (!isHttpUrl(proxy)) return { error: `${PROXY_ENV} is not an http:// or https:// URL` };
-  if (typeof setGlobal === 'function') return { mode: 'in-process', vars: proxyVars(proxy, 'in-process'), setGlobal };
-  if (nodeHasEnvProxy(nodeVersion)) return { mode: 'restart', env: { ...env, ...proxyVars(proxy, 'restart') } };
-  return { error: `${PROXY_ENV} is set, but Node ${nodeVersion} cannot use a proxy (it needs Node 24.14 or newer, or 22.21 or newer)` };
+export function launcherProxyPlan(env = process.env, { nodeVersion = process.versions.node, setGlobal = http.setGlobalProxyFromEnv, settings = null, execArgv = process.execArgv } = {}) {
+  if (env[VIA_ENV]) return null;
+  const fromEnv = envValue(env, PROXY_ENV)?.trim();
+  let proxy;
+  let name;
+  let source = null;
+  if (fromEnv) {
+    proxy = fromEnv;
+    name = PROXY_ENV;
+  } else {
+    if (!settings?.url || proxyState(env, execArgv, nodeVersion) === 'HTTPS_PROXY set') return null;
+    proxy = settings.url;
+    name = `the ${PROXY_SETTING} setting`;
+    source = `${PROXY_SETTING} in ${settings.file ?? 'the settings file'}`;
+  }
+  const fromSettings = source !== null;
+  if (!isHttpUrl(proxy)) return { error: `${name} is not an http:// or https:// URL`, fromSettings };
+  if (typeof setGlobal === 'function') return { mode: 'in-process', vars: proxyVars(proxy, 'in-process', source), setGlobal, fromSettings };
+  if (nodeHasEnvProxy(nodeVersion)) return { mode: 'restart', env: { ...env, ...proxyVars(proxy, 'restart', source) }, fromSettings };
+  return { error: `${name} is set, but Node ${nodeVersion} cannot use a proxy (it needs Node 24.14 or newer, or 22.21 or newer)`, fromSettings };
 }
 
 /**

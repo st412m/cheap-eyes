@@ -12,12 +12,30 @@
   the stored key (HTTP 401), `eyes_run` and `eyes_stats` say so and give a new link.
   `CHEAP_EYES_OPENROUTER_KEY` wins over the stored key; `eyes_stats` (`key source:`) and
   `check-config` (`openrouter key:`) say which is in use, never the key. HTTP servers
-  never sign in: their key is the operator's. See
+  never sign in: their key is the operator's. The browser page is sent only after the
+  key exchange and tells the truth: *Signed in — key stored*, or *Sign-in failed:
+  <reason>; go back to the chat* (HTML-escaped; *still finishing, check the chat* after
+  20 s). A failed exchange is reported once, as the first line of the next `eyes_run` or
+  `eyes_stats` (*The last OpenRouter sign-in did not finish: <reason>*), before the new
+  link; never the code or the verifier. Before giving a link the server makes one
+  unauthenticated request to OpenRouter; when OpenRouter answers 403 (it refuses some
+  regions), there is no link but how to set a proxy for this install, since the key
+  exchange would be refused too. See
   [sign-in from the chat](docs/installation.md#sign-in-from-the-chat).
 - **`cheap-eyes login` / `cheap-eyes logout`.** `login` runs the same sign-in from a
   terminal (opens the browser, warns about a key without a spending limit;
   `--no-browser` prints the link and takes the pasted code); `logout` deletes the stored
   key and says where to revoke it on openrouter.ai, where it stays valid until revoked.
+  `login` makes the same check before the link (*cheap-eyes: no sign-in link: …*) and
+  says why a sign-in did not finish.
+- **`https_proxy` setting.** `cheap-eyes set https_proxy http://host:port` stores a proxy
+  for OpenRouter for a local install (`http://<USER>:<PASS>@host:port` with a login;
+  `set https_proxy ""` removes it). The stdio server, `serve --http`, `login`, `init`,
+  `check-config`, `models` and `bench` use it, switched on in the process (Node 24.14+)
+  or by a restart with `HTTPS_PROXY` (Node 22.21+). `CHEAP_EYES_HTTPS_PROXY` and an
+  `HTTPS_PROXY` that Node uses take precedence. The install scripts take it as
+  `-Proxy <url>` / `--proxy <url>` (`install.cmd proxy <url>`). See
+  [proxy](docs/installation.md#proxy).
 - **Install scripts.** A local install without typing commands: `install/install.ps1`
   with `install.cmd` (Windows) and `install/install.sh` with `install.command` (macOS,
   Linux), or one line: `irm …/install/install.ps1 | iex`,
@@ -29,10 +47,17 @@
     build, which needs `apk add libstdc++ libatomic`; on arm64 musl, which has no
     official build, the script points to the system Node.js or Docker.
   - The server is added, with absolute paths, to each client that is present: Claude
-    Code (user scope), Codex (its CLI or `~/.codex/config.toml`), Claude Desktop (not
-    when the cheap-eyes extension is installed) and Cursor. A changed config file is
-    backed up as `<file>.cheap-eyes.bak`. The summary lists the Node.js used, the folder
-    and each client.
+    Code (user scope), Codex (its CLI or `~/.codex/config.toml`) and Cursor. A changed
+    config file is backed up as `<file>.cheap-eyes.bak`. The summary lists the Node.js
+    used, the folder and each client.
+  - Claude Desktop is never registered: the summary says *skipped: install the
+    cheap-eyes extension (.mcpb) instead* with the release link. Claude Desktop's
+    built-in Node.js refuses an entry that starts another Node.js, and the name would
+    collide with the extension. An entry of this install that an earlier build put into
+    `claude_desktop_config.json` is removed on install, update and uninstall (backup
+    `.cheap-eyes.bak`; other servers and the app's settings kept byte for byte).
+  - `-Proxy <url>` / `--proxy <url>` writes the `https_proxy` setting with the installed
+    launcher.
   - Running it again updates. `uninstall` removes exactly the entries of this install
     and its folder; `purge` also deletes the state folder. See
     [install scripts](docs/installation.md#install-scripts).
@@ -81,7 +106,9 @@
   same variables work in the Docker image (`compose.example.yaml` lists them).
 - **Privacy policy.** [PRIVACY.md](PRIVACY.md): what goes to OpenRouter and to the pages
   you name, how Zero Data Retention is requested, the sign-in, what is kept locally and
-  for how long. Linked from the README, the Home Assistant app and the extension.
+  for how long, with a link to OpenRouter's own privacy policy. Linked from the README,
+  the Home Assistant app and the extension; the extension's `privacy_policies` lists only
+  this file.
 - **HTTP error answers are logged.** One line per answer with status 400 or above, from
   the server or the SDK: method, status, reason, JSON-RPC method,
   `MCP-Protocol-Version`. 404s stay silent (scanner traffic). Never the token, the path
@@ -116,6 +143,17 @@
 - **Claude Desktop extension:** the OpenRouter key field is optional (empty: sign in from
   the chat).
 - `cheap-eyes set` also refuses a value that contains the key stored by the sign-in.
+- **HTTP 403 from OpenRouter.** Any 403 that is not an OpenRouter error about the key
+  (such as `{"success": false, "error": "Access denied by security policy."}`) now reads
+  as the region refusal, with OpenRouter's text and how to set a proxy in this setup; for
+  a local install, `cheap-eyes set https_proxy` with the launcher's full path.
+- **The proxy is shown.** The start line, `check-config` and `eyes_stats` show where the
+  proxy comes from (`env CHEAP_EYES_HTTPS_PROXY`, `env HTTPS_PROXY`,
+  `https_proxy in <file>`) and the proxy with its login masked
+  (`http://***:***@host:port`); before, only the state.
+- **Claude Desktop docs:** install the `.mcpb` from **Settings → Desktop app →
+  Extensions** (drag the file in, or **Advanced settings**), and how to finish an
+  extension whose settings dialog was cancelled.
 - `grep` runs in one worker per job; the 5 s pattern timeout applies per batch of lines.
 - A `schema` job's source copy of a plain text file holds only the lines sent to the
   model, with their numbers (`lines_kept` in `index.json`); its sha256 still covers the
@@ -163,6 +201,11 @@
   `npx -y cheap-eyes` from `init`) with the installed copy; its environment (key, proxy)
   and folders are carried over. A remote `cheap-eyes` entry is left alone, and the
   installed copy is added next to it as `cheap-eyes-local`.
+- The install scripts no longer add cheap-eyes to Claude Desktop, and remove an entry of
+  this install that a 0.4.0 pre-release build of them added there. Install the `.mcpb`
+  extension instead.
+- The proxy line of `check-config` and `eyes_stats` reads `HTTPS_PROXY set (from …):
+  <masked URL>`; a script that matched `HTTPS_PROXY set` alone still matches its start.
 
 ## 0.3.0 — 2026-11-15
 

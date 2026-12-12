@@ -52,6 +52,8 @@ const CASES = [
   ['url_userinfo', 'https://user:pa55@example.com/x', 'https://[token]@example.com/x'],
   ['url_userinfo', 'git clone https://tok3n@example.com/r.git', 'git clone https://[token]@example.com/r.git'],
   ['url_userinfo', 'ss://YWVzLTI1Ni1nY206cGFzcw==@198.51.100.7:8388#tag', 'ss://[token]@198.51.100.7:8388#tag'],
+  ['url_userinfo', 'http://<USER>:pa55@proxy.example.com:3128', 'http://[token]@proxy.example.com:3128'],
+  ['url_userinfo', 'http://*:pa55@proxy.example.com:3128', 'http://[token]@proxy.example.com:3128'],
   ['url_query', 'vless://x@example.com:443?security=reality&sid=6ba85179&pbk=abcXYZ&fp=chrome', 'vless://[token]@example.com:443?security=reality&sid=[id]&pbk=[key]&fp=chrome'],
 ];
 
@@ -79,7 +81,7 @@ test('PEM body lines are masked even when only part of the block is selected', (
 });
 
 test('existing masks stay as they are and are not counted', () => {
-  for (const s of ['password: [token]', 'client_secret: <SECRET>', 'Authorization: [token]', 'https://[token]@example.com', 'password: !secret db_password', 'token: null']) {
+  for (const s of ['password: [token]', 'client_secret: <SECRET>', 'Authorization: [token]', 'https://[token]@example.com', 'password: !secret db_password', 'token: null', 'http://<USER>:<PASS>@proxy.example.com:3128', 'http://***:***@proxy.example.com:3128', 'http://<TOKEN>@example.com']) {
     const { out, counts } = mask(s);
     assert.equal(out, s);
     assert.deepEqual(counts, {});

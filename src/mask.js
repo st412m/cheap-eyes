@@ -9,6 +9,9 @@
 
 const MASK_WORD = String.raw`(?:\[[a-z_]+\]|<[A-Z][A-Z_]*>)`;
 const IS_MASK = new RegExp(`^${MASK_WORD}$`);
+// URL userinfo that holds no secret: placeholders (`<USER>:<PASS>`) or a login already
+// shown as asterisks (`***:***`, as cheap-eyes prints a proxy).
+const IS_MASKED_INFO = new RegExp(`^(?:${MASK_WORD}|\\*+)(?::(?:${MASK_WORD}|\\*+))?$`);
 const KV_SKIP_VALUE = /^(?:|null|true|false|none|~|[|>][0-9+-]{0,2}|!secret(?:\s.*)?|\$\{.*\}|\{\{.*\}\})$/i;
 const KEY_CHARS = 'A-Za-z0-9_.-';
 const MAX_KEY = 64;
@@ -55,7 +58,7 @@ const RULES = [
   [
     'url_userinfo',
     /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^\s/@?#[\]]+)@/gi,
-    (m, scheme, info) => (IS_MASK.test(info) ? m : `${scheme}[token]@`),
+    (m, scheme, info) => (IS_MASKED_INFO.test(info) ? m : `${scheme}[token]@`),
   ],
   ['url_query', /([?&]pbk=)([^&#\s"']+)/gi, (m, head, v) => (IS_MASK.test(v) ? m : `${head}[key]`)],
   ['url_query', /([?&]sid=)([^&#\s"']+)/gi, (m, head, v) => (IS_MASK.test(v) ? m : `${head}[id]`)],

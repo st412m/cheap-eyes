@@ -17,7 +17,7 @@
   "documentation": "https://github.com/st412m/cheap-eyes#readme",
   "support": "https://github.com/st412m/cheap-eyes/issues",
   "license": "MIT",
-  "privacy_policies": ["https://github.com/st412m/cheap-eyes/blob/main/PRIVACY.md", "https://openrouter.ai/privacy"],
+  "privacy_policies": ["https://github.com/st412m/cheap-eyes/blob/main/PRIVACY.md"],
   "icon": "icon.png",
   "keywords": ["openrouter", "logs", "documents", "reading", "delegation"],
   "server": {

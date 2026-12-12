@@ -7,12 +7,12 @@ import {
   BACKUP_SUFFIX,
   carryOver,
   desktopDataDirs,
-  desktopExtension,
   isOurs,
   main,
   parseJsonConfig,
   purgeState,
   register,
+  removeMcpServer,
   serverEntry,
   shownPath,
   tomlEntry,
@@ -155,7 +155,7 @@ test('register: Cursor and the Codex file get absolute entries with backups; unr
   assert.match(text, /Cursor: registered in .*mcp\.json/);
   assert.match(text, /Codex: registered in .*config\.toml/);
   assert.match(text, /Claude Code: skipped: not found \(no `claude` command on PATH\)/);
-  assert.match(text, /Claude Desktop: skipped: not found .*\.mcpb/);
+  assert.match(text, /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead \u2014 https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb/);
   assert.match(text, /Next: restart the client/);
   const c = JSON.parse(read(cursor));
   assert.deepEqual(c.mcpServers['cheap-eyes'], { command: s.node, args: [s.entry] });
@@ -288,17 +288,6 @@ const SIDE_BY_SIDE_KINDS = {
     entries: (file) => Object.fromEntries(['cheap-eyes', 'cheap-eyes-local'].map((n) => [n, tomlEntry(read(file), n).entry]).filter(([, e]) => e)),
     local: (s) => ({ env: {}, command: s.node, args: [s.entry] }),
   },
-  'Claude Desktop (JSON)': {
-    label: 'Claude Desktop',
-    file: (s) => path.join(desktopDir(s.sys), 'claude_desktop_config.json'),
-    setup: (s, file) => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(path.join(path.dirname(file), 'Local State'), '{}');
-      writeJson(file, { mcpServers: { 'cheap-eyes': { command: 'npx', args: ['-y', 'mcp-remote', 'https://example.com/private_x/mcp'], type: 'http', url: 'https://example.com/private_x/mcp' } } });
-    },
-    entries: (file) => JSON.parse(read(file)).mcpServers,
-    local: (s) => ({ command: s.node, args: [s.entry] }),
-  },
   'Cursor (JSON)': {
     label: 'Cursor',
     file: (s) => path.join(s.home, '.cursor', 'mcp.json'),
@@ -345,36 +334,76 @@ for (const [kind, k] of Object.entries(SIDE_BY_SIDE_KINDS)) {
   });
 }
 
-test('Claude Desktop: registered only in the data folder in use, and never when the cheap-eyes extension is installed', () => {
-  const s = sandbox();
-  const data = desktopDir(s.sys);
-  fs.mkdirSync(data, { recursive: true });
-  // A data folder without "Local State" is not the one in use.
-  assert.match(register({ dir: s.dir, node: s.node, sys: s.sys }).lines.join('\n'), /Claude Desktop: skipped: not found/);
-  fs.writeFileSync(path.join(data, 'Local State'), '{}');
-  const config = writeJson(path.join(data, 'claude_desktop_config.json'), { preferences: { x: 1 } });
-  const before = read(config);
-  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
-  assert.match(r.lines.join('\n'), /Claude Desktop: registered in .*claude_desktop_config\.json/);
-  assert.match(r.lines.join('\n'), /Claude Desktop has no project folder/);
-  const c = JSON.parse(read(config));
-  assert.deepEqual(c.preferences, { x: 1 });
-  assert.deepEqual(c.mcpServers['cheap-eyes'], { command: s.node, args: [s.entry] });
-  assert.equal(read(config + BACKUP_SUFFIX), before);
-  unregister({ dir: s.dir, sys: s.sys });
-  assert.deepEqual(JSON.parse(read(config)), { preferences: { x: 1 } });
+test('removeMcpServer: one member of the top-level mcpServers out, every other byte kept', () => {
+  const t = '{\r\n    "prefs": {"a": "}{\\"x"},\r\n    "mcpServers": {\r\n        "other": {"command": "x"},\r\n        "cheap-eyes": {"command": "n", "args": ["]"]},\r\n        "last": {}\r\n    },\r\n    "z": 1\r\n}\r\n';
+  assert.equal(removeMcpServer(t, 'cheap-eyes'), '{\r\n    "prefs": {"a": "}{\\"x"},\r\n    "mcpServers": {\r\n        "other": {"command": "x"},\r\n        "last": {}\r\n    },\r\n    "z": 1\r\n}\r\n');
+  assert.equal(removeMcpServer(t, 'last'), '{\r\n    "prefs": {"a": "}{\\"x"},\r\n    "mcpServers": {\r\n        "other": {"command": "x"},\r\n        "cheap-eyes": {"command": "n", "args": ["]"]}\r\n    },\r\n    "z": 1\r\n}\r\n');
+  assert.equal(removeMcpServer(t, 'other'), '{\r\n    "prefs": {"a": "}{\\"x"},\r\n    "mcpServers": {\r\n        "cheap-eyes": {"command": "n", "args": ["]"]},\r\n        "last": {}\r\n    },\r\n    "z": 1\r\n}\r\n');
+  assert.equal(removeMcpServer('﻿{"mcpServers":{"cheap-eyes":{"a":[1,{"b":null}]}},"k":true}', 'cheap-eyes'), '﻿{"mcpServers":{},"k":true}');
+  assert.equal(removeMcpServer('{"x": {"mcpServers": {"cheap-eyes": 1}}}', 'cheap-eyes'), '{"x": {"mcpServers": {"cheap-eyes": 1}}}', 'only the top-level mcpServers');
+  assert.equal(removeMcpServer('{"a": 1}', 'cheap-eyes'), '{"a": 1}');
+  for (const x of [t, '{"mcpServers":{"cheap-eyes":{}}}']) JSON.parse(removeMcpServer(x, 'cheap-eyes').replace(/^﻿/, ''));
+});
 
-  // The extension, as a folder or in the installations list: skipped, config untouched.
-  fs.mkdirSync(path.join(data, 'Claude Extensions', 'local.mcpb.st412m.cheap-eyes'), { recursive: true });
-  const untouched = read(config);
+test('Claude Desktop: never registered (the extension instead); an entry of this install from an earlier installer is taken out, the rest of the file byte for byte', () => {
+  const s = sandbox();
+  const skip = /Claude Desktop: skipped: install the cheap-eyes extension \(\.mcpb\) instead — https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/download\/v9\.9\.9\/cheap-eyes-9\.9\.9\.mcpb \(any version: https:\/\/github\.com\/st412m\/cheap-eyes\/releases\/latest\)/;
+  const data = desktopDir(s.sys);
+  const config = path.join(data, 'claude_desktop_config.json');
+  // No data folder: skipped, nothing created.
+  const r0 = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.match(r0.lines.join('\n'), skip);
+  assert.ok(!fs.existsSync(config));
+  assert.match(r0.lines.join('\n'), /Claude Desktop: install the extension instead \(Settings > Extensions, drag the \.mcpb file into the window\)/);
+
+  // The app's preferences in its own formatting, someone else's entry, two of this install's.
+  fs.mkdirSync(data, { recursive: true });
+  const ours = JSON.stringify({ command: s.node, args: [s.entry] });
+  const original = `{\r\n\t"preferences": { "sidebar": true, "zoom": 1.50 },\r\n\t"mcpServers": {\r\n\t\t"other": { "command": "x" },\r\n\t\t"cheap-eyes": ${ours},\r\n\t\t"cheap-eyes-local": ${ours}\r\n\t},\r\n\t"windowBounds": [1, 2]\r\n}\r\n`;
+  fs.writeFileSync(config, original);
+  const r = register({ dir: s.dir, node: s.node, sys: s.sys });
+  const text = r.lines.join('\n');
+  assert.match(text, skip);
+  assert.match(text, /\n {4}removed this install's cheap-eyes and cheap-eyes-local entries from .*claude_desktop_config\.json \(other entries and the app's settings kept; backup: .*claude_desktop_config\.json\.cheap-eyes\.bak\)/);
+  assert.equal(read(config), `{\r\n\t"preferences": { "sidebar": true, "zoom": 1.50 },\r\n\t"mcpServers": {\r\n\t\t"other": { "command": "x" }\r\n\t},\r\n\t"windowBounds": [1, 2]\r\n}\r\n`);
+  assert.equal(read(config + BACKUP_SUFFIX), original);
+  assert.equal(JSON.parse(read(path.join(s.dir, 'install.json'))).clients['claude-desktop'], undefined);
+
+  // A re-run: nothing to take out, nothing written.
+  const after = read(config);
+  fs.rmSync(config + BACKUP_SUFFIX);
+  const again = register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.doesNotMatch(again.lines.join('\n'), /removed this install's/);
+  assert.equal(read(config), after);
+  assert.ok(!fs.existsSync(config + BACKUP_SUFFIX));
+
+  // Someone else's cheap-eyes (npx, or the extension's name) stays, on install and uninstall.
+  const foreign = `{"mcpServers": {"cheap-eyes": {"command": "npx", "args": ["-y", "cheap-eyes"]}}, "p": 1}`;
+  fs.writeFileSync(config, foreign);
+  register({ dir: s.dir, node: s.node, sys: s.sys });
+  assert.equal(read(config), foreign);
+  const u0 = unregister({ dir: s.dir, sys: s.sys });
+  assert.equal(read(config), foreign);
+  assert.doesNotMatch(u0.lines.join('\n'), /Claude Desktop/);
+
+  // Uninstall takes this install's entry out the same way.
+  fs.writeFileSync(config, `{"p": 1, "mcpServers": {"cheap-eyes": ${ours}, "other": {}}}`);
+  const u = unregister({ dir: s.dir, sys: s.sys });
+  assert.match(u.lines.join('\n'), /Claude Desktop: removed cheap-eyes from .*claude_desktop_config\.json\n {4}other entries and the app's settings kept; backup: /);
+  assert.equal(read(config), '{"p": 1, "mcpServers": {"other": {}}}');
+
+  // A file an earlier installer created, left with nothing else: deleted.
+  fs.writeFileSync(config, `{\n  "mcpServers": {\n    "cheap-eyes": ${ours}\n  }\n}\n`);
+  writeJson(path.join(s.dir, 'install.json'), { clients: { 'claude-desktop': { file: config, createdFile: true, createdKey: true } } });
   const r2 = register({ dir: s.dir, node: s.node, sys: s.sys });
-  assert.match(r2.lines.join('\n'), /Claude Desktop: skipped: the cheap-eyes extension is installed there \(local\.mcpb\.st412m\.cheap-eyes\)/);
-  assert.equal(read(config), untouched);
-  fs.rmSync(path.join(data, 'Claude Extensions'), { recursive: true });
-  writeJson(path.join(data, 'extensions-installations.json'), { extensions: { 'st412m.cheap-eyes': { manifest: { name: 'cheap-eyes' } } } });
-  assert.equal(desktopExtension(data), 'st412m.cheap-eyes');
-  writeJson(path.join(data, 'extensions-installations.json'), { extensions: { 'local.mcpb.someone.other': {} } });
-  assert.equal(desktopExtension(data), null);
+  assert.match(r2.lines.join('\n'), /removed this install's cheap-eyes entry: deleted .*claude_desktop_config\.json \(the installer had created it\)/);
+  assert.ok(!fs.existsSync(config));
+  assert.equal(JSON.parse(read(path.join(s.dir, 'install.json'))).clients['claude-desktop'], undefined);
+
+  // A file that is not plain JSON is left alone and named.
+  fs.writeFileSync(config, '{ // comment\n}');
+  assert.match(register({ dir: s.dir, node: s.node, sys: s.sys }).lines.join('\n'), /could not check .*claude_desktop_config\.json for an entry of this install: not plain JSON/);
+  assert.equal(read(config), '{ // comment\n}');
 });
 
 test('Claude Desktop data folders: the Windows places in the order the app uses them', () => {

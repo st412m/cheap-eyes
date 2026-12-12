@@ -1,15 +1,17 @@
 // `cheap-eyes init`: set-up on a terminal. Every step prints what it found before it
 // asks. Nothing secret is written to a file of cheap-eyes: the key leaves init only
-// inside the client command or the JSON block, and so does the proxy URL (it may carry
-// credentials). Everything that talks to the person, the network, the browser or
+// inside the client command or the JSON block, and so does a proxy URL given with --proxy
+// or typed in (it may carry credentials). A proxy already in the https_proxy setting is
+// used from there and is not copied into the client entry. Everything that talks to the person, the network, the browser or
 // another process comes through `io`, so the whole flow runs under test with stubs.
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { proxyState, REGION_TEXT } from './actions.js';
+import { envProxySource, maskProxyUrl, proxyFromSettings, proxyState, REGION_TEXT } from './actions.js';
 import { liveChecks } from './check-live.js';
 import { displayCommand, findCommand, runCommand } from './claude-cli.js';
 import { envValue, findSettingsFile, loadConfig } from './config.js';
@@ -19,6 +21,7 @@ import { capFor, capText, noCapText, pickCandidates, pinDate, probeTable, readPi
 import { askPastedCode, authUrl, challengeOf, exchangeCode, keySettingsUrl, listenForCode, newState, newVerifier, PKCE_TIMEOUT_MS } from './pkce.js';
 import { pickAgain } from './run.js';
 import { missingFolders, writeSetting } from './set.js';
+import { launcherProxyPlan, settingsProxyOf, switchOnInProcess } from './stdio-proxy.js';
 import { VERSION } from './version.js';
 
 export const CLIENTS = ['claude-code', 'claude-desktop', 'other', 'http'];
@@ -197,6 +200,7 @@ export function realIo() {
     findClaude: () => findCommand('claude'),
     runCommand: (found, args) => runCommand(found, args),
     restart,
+    setGlobalProxy: http.setGlobalProxyFromEnv,
   };
 }
 
@@ -265,8 +269,14 @@ export async function runInit(argv, io = realIo()) {
       return 2;
     }
     if (!(env.HTTPS_PROXY === opts.proxy && proxyState(env) === 'HTTPS_PROXY set')) return restartThrough(opts.proxy);
+  } else if (!restarted) {
+    // The https_proxy setting, unless a proxy of the environment takes precedence.
+    const r = await settingsProxyStep(io, env, argv);
+    if (r !== null) return r;
   }
-  const proxy = proxyState(env) === 'HTTPS_PROXY set' ? env.HTTPS_PROXY : null;
+  const proxyInUse = proxyState(env) === 'HTTPS_PROXY set';
+  // A proxy from the settings stays there: the server reads it itself.
+  const proxy = proxyInUse && !proxyFromSettings(env) ? env.HTTPS_PROXY : null;
 
   // 2. Network
   step('2. Network');
@@ -274,7 +284,7 @@ export async function runInit(argv, io = realIo()) {
   let zdrList;
   try {
     zdrList = await pub.zdrEndpoints();
-    out(`  OpenRouter answers${proxy ? ' through the proxy' : ''}: ${zdrList.length} zero-data-retention endpoints.`);
+    out(`  OpenRouter answers${proxyInUse ? ' through the proxy' : ''}: ${zdrList.length} zero-data-retention endpoints.`);
   } catch (e) {
     if (!(e instanceof ApiError)) throw e;
     if (e.status !== 403) {
@@ -282,8 +292,8 @@ export async function runInit(argv, io = realIo()) {
       return 1;
     }
     out(`  ${REGION_TEXT}.`);
-    if (restarted || proxy) {
-      out('  The proxy in use is refused too: run init again with a proxy in another region (--proxy URL).');
+    if (restarted || proxyInUse) {
+      out(`  The proxy in use is refused too: run init again with a proxy in another region (--proxy URL)${proxyFromSettings(env) ? ', or change the https_proxy setting (cheap-eyes set https_proxy URL)' : ''}.`);
       return 1;
     }
     if (opts.yes) {
@@ -310,7 +320,7 @@ export async function runInit(argv, io = realIo()) {
       return 2;
     }
     way = way.trim() === '2' ? 'paste' : 'browser';
-    if (way === 'browser') key = await signIn(io, opts, pub, restarted || Boolean(proxy));
+    if (way === 'browser') key = await signIn(io, opts, pub, restarted || proxyInUse);
     else {
       for (let i = 0; i < 3 && !key; i++) {
         const k = await io.askHidden('  OpenRouter key (input hidden): ');
@@ -392,6 +402,7 @@ export async function runInit(argv, io = realIo()) {
 
   // 6. Client
   step('6. Client set-up');
+  if (proxyFromSettings(env)) out(`  The server reads the proxy from the https_proxy setting (${maskProxyUrl(env.HTTPS_PROXY)}); it is not put into the client entry.`);
   await clientStep(io, opts, client, claude, key, proxy);
 
   // 7. Check
@@ -404,18 +415,55 @@ export async function runInit(argv, io = realIo()) {
   return live.failed ? 1 : 0;
 }
 
+// The https_proxy setting at the start of init: switched on in this process, or init runs
+// again through it. Returns null to go on here, or the exit code.
+async function settingsProxyStep(io, env, argv) {
+  const out = io.out;
+  let loaded;
+  try {
+    loaded = loadConfig({ env, cwd: io.cwd, homedir: io.homedir });
+  } catch {
+    // Step 5 reports settings that cannot be used.
+    return null;
+  }
+  const settings = settingsProxyOf(loaded);
+  if (!settings) return null;
+  const over = envProxySource(env, [], io.nodeVersion);
+  if (over) {
+    out(`  The https_proxy setting (${maskProxyUrl(settings.url)}) is not used: ${over} takes precedence.`);
+    return null;
+  }
+  const plan = launcherProxyPlan(env, { settings, nodeVersion: io.nodeVersion, setGlobal: io.setGlobalProxy, execArgv: [] });
+  if (!plan) return null;
+  if (plan.error) {
+    out(`  ${plan.error}. Update Node, or remove the proxy with cheap-eyes set https_proxy "", and run init again.`);
+    return 1;
+  }
+  if (plan.mode === 'restart') {
+    out(`  Continuing through the proxy in the https_proxy setting (${maskProxyUrl(settings.url)}).`);
+    return io.restart({ ...plan.env, [RESTARTED_ENV]: '1' }, ['init', ...argv]);
+  }
+  const why = switchOnInProcess(plan, env);
+  if (why) {
+    out(`  The proxy in the https_proxy setting could not be switched on: ${why}. Remove it with cheap-eyes set https_proxy "" to connect directly, and run init again.`);
+    return 1;
+  }
+  out(`  proxy: from the https_proxy setting in ${settings.file} (${maskProxyUrl(settings.url)}), switched on in this process`);
+  return null;
+}
+
 async function signIn(io, opts, pub, viaProxy) {
   const out = io.out;
   if (viaProxy) out('  The sign-in runs in your browser, which does not use this proxy: if OpenRouter refuses your network there too, use your own VPN for that step.');
   const verifier = newVerifier();
   const challenge = challengeOf(verifier);
   let code;
+  let l = null;
   if (opts.noBrowser) {
     code = await askPastedCode({ challenge, out, ask: io.ask, indent: '  ' });
     if (!code) return null;
   } else {
     const state = newState();
-    let l;
     try {
       l = await io.listen({ state, timeoutMs: io.pkceTimeoutMs });
     } catch (e) {
@@ -440,9 +488,11 @@ async function signIn(io, opts, pub, viaProxy) {
   }
   try {
     const key = await exchangeCode(pub, { code, verifier });
+    l?.answer?.({ ok: true, what: 'key received' });
     out('  Signed in: OpenRouter created a key labelled "cheap-eyes".');
     return key;
   } catch (e) {
+    l?.answer?.({ ok: false, reason: `OpenRouter did not give a key: ${e.message}` });
     out(`  OpenRouter did not give a key for that code: ${e.message}`);
     return null;
   }

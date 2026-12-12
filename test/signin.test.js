@@ -14,7 +14,7 @@ import { createHttpHandler } from '../src/http.js';
 import { Ledger } from '../src/budget.js';
 import { clearCatalogCache } from '../src/openrouter.js';
 import { capAction } from '../src/actions.js';
-import { keySettingsUrl } from '../src/pkce.js';
+import { answerPage as pageOf, keySettingsUrl, listenForCode } from '../src/pkce.js';
 import { eyesRun } from '../src/run.js';
 import { createServer } from '../src/server.js';
 import { keyPath, login, logout, readStoredKey, resetSignIns, resolveKey, startSignIn, storeKey } from '../src/signin.js';
@@ -48,13 +48,38 @@ function get(url) {
   });
 }
 
-// The browser's answer to a sign-in link: the callback with `code` and the link's state.
-function answer(link, code = 'code-ok') {
+// A page of the loopback listener: { status, body }.
+function getPage(url) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => (body += d));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      })
+      .on('error', reject);
+  });
+}
+
+function callbackUrl(link, code) {
   const u = new URL(link);
   const cb = new URL(u.searchParams.get('callback_url'));
   cb.hostname = '127.0.0.1';
-  return get(`${cb}?code=${code}&state=${u.searchParams.get('state')}`);
+  return `${cb}?code=${code}&state=${u.searchParams.get('state')}`;
 }
+
+// The browser's answer to a sign-in link: the callback with `code` and the link's state.
+function answer(link, code = 'code-ok') {
+  return get(callbackUrl(link, code));
+}
+
+// The same, with the page the browser shows.
+const answerWithPage = (link, code = 'code-ok') => getPage(callbackUrl(link, code));
+
+// OpenRouter refusing this network, as seen from a refused region (2026-12-12).
+const DENIED_BODY = '{ "success": false, "error": "Access denied by security policy." }';
+const denied = () => new Response(DENIED_BODY, { status: 403, headers: { 'content-type': 'application/json' } });
 
 // The chat sign-in's listener and timer are unref'd (a stdio server is kept alive by its
 // stdin). A test that waits for a sign-in to end keeps the event loop alive itself until
@@ -73,7 +98,8 @@ const linkOf = (text) => LINK_RE.exec(text)?.[0];
 
 // A local server's ctx (chatSignIn, as cli.js sets it for stdio) and a stubbed OpenRouter.
 // `fail`: { path: status } answers for /models/user or /chat/completions.
-function setup({ fail = {}, chatSignIn = true, remote = false } = {}) {
+// `raw`: { path: () => Response } answers that replace the stub's (counted in calls too).
+function setup({ fail = {}, raw = {}, chatSignIn = true, remote = false } = {}) {
   const d = tmpDir();
   const root = path.join(d, 'notes');
   fs.mkdirSync(root);
@@ -84,6 +110,13 @@ function setup({ fail = {}, chatSignIn = true, remote = false } = {}) {
   const stub = openRouterStub({ limit: null });
   const fetch = async (url, init = {}) => {
     const p = new URL(String(url)).pathname.replace('/api/v1', '');
+    if (raw[p]) {
+      const r = raw[p](init);
+      if (r) {
+        stub.calls.push({ url: String(url), auth: init.headers?.authorization ?? null, body: init.body ? JSON.parse(init.body) : null });
+        return r;
+      }
+    }
     if (fail[p]) {
       stub.calls.push({ url: String(url), auth: init.headers?.authorization ?? null });
       return new Response(JSON.stringify({ error: { code: fail[p], message: 'User not found.' } }), { status: fail[p], headers: { 'content-type': 'application/json' } });
@@ -120,7 +153,8 @@ test('no key on a local server: the sign-in link at once, without blocking; no m
   assert.match(text, /^OpenRouter sign-in needed: no OpenRouter key on this computer yet\. Show the user this link and the two sentences after it:\n/);
   assert.ok(linkOf(text), text);
   assert.match(text, /Signing in there makes OpenRouter create a key labelled "cheap-eyes" for this computer, which cheap-eyes keeps in its state folder\. After signing in, ask again \(the link works for 10 more minutes\)\.$/);
-  assert.equal(s.calls.length, 0, 'nothing sent to OpenRouter');
+  // Only the check that OpenRouter answers this network: the public ZDR list, no key.
+  assert.deepEqual(s.calls.map((c) => [new URL(c.url).pathname, c.auth]), [['/api/v1/endpoints/zdr', null]], 'nothing else sent to OpenRouter');
   // A call while it waits gets the same link; eyes_stats too.
   assert.equal(linkOf(await message(run(s))), linkOf(text));
   const stats = await eyesStats({}, s.ctx, s.deps);
@@ -139,7 +173,10 @@ test('the browser answer: the key is stored owner-only, the next call uses it, a
   const waiting = await startSignIn({ stateDir: s.stateDir, fetch: s.deps.fetch, env: {} });
   assert.equal(waiting.reused, true);
   assert.equal(waiting.url, link);
-  assert.equal(await answer(link), 200);
+  // The page comes once the key is stored, and says so.
+  const page = await answerWithPage(link);
+  assert.equal(page.status, 200);
+  assert.match(page.body, /<h1>Signed in \u2014 key stored<\/h1><p>You can close this tab and go back to the chat\.<\/p>/);
   const done = await held(waiting.finished);
   assert.deepEqual(done, { ok: true, file: keyPath(s.stateDir) });
   assert.equal(readStoredKey(s.stateDir), STUB_KEY);
@@ -426,4 +463,128 @@ test('the extension manifest: key optional, the cap fields passed as CHEAP_EYES_
   const d = tmpDir();
   const cfg = await checkConfig({ env: isolatedEnv(d, { CHEAP_EYES_STATE_DIR: path.join(d, 'state'), CHEAP_EYES_MAX_PRICE_IN: '1', CHEAP_EYES_MAX_PRICE_OUT: '4', CHEAP_EYES_SETTINGS_UI: 'the extension settings in Claude Desktop' }), cwd: d, homedir: d });
   assert.match(cfg.text, /^price cap: +in \$1 \/ out \$4 per 1M tokens +\(env CHEAP_EYES_MAX_PRICE_IN, CHEAP_EYES_MAX_PRICE_OUT\)$/m);
+});
+
+// ---- a sign-in that does not finish, and a network OpenRouter refuses ----
+
+test('the key exchange refused with HTTP 403 (a refused region): the page says so, the next call starts with the reason, then a new link', async () => {
+  const s = setup({ raw: { '/auth/keys': denied } });
+  const first = linkOf(await message(run(s)));
+  const code = 'code-FAKE-long-exchange-0001';
+  const w = await startSignIn({ stateDir: s.stateDir, env: {}, fetch: s.deps.fetch });
+  assert.equal(w.reused, true);
+  const page = await answerWithPage(first, code);
+  assert.equal(page.status, 200);
+  assert.match(page.body, /<h1>Sign-in failed<\/h1>/);
+  assert.match(page.body, /<p>Sign-in failed: POST \/auth\/keys: HTTP 403 \(Access denied by security policy\.\): OpenRouter refuses requests from this network \(some regions are blocked\)\. A proxy is needed: set a proxy for this install with `cheap-eyes set https_proxy http:\/\/host:port`/);
+  assert.match(page.body, /; go back to the chat\.<\/p><\/body>/);
+  assert.doesNotMatch(page.body, /Signed in/);
+  await held(w.finished);
+  const exchange = s.calls.find((c) => c.url.endsWith('/auth/keys'));
+  assert.equal(exchange.body.code, code);
+
+  const text = await message(run(s));
+  const lines = text.split('\n');
+  assert.match(lines[0], /^The last OpenRouter sign-in did not finish: POST \/auth\/keys: HTTP 403 \(Access denied by security policy\.\): OpenRouter refuses requests from this network \(some regions are blocked\)\. A proxy is needed: set a proxy for this install with `cheap-eyes set https_proxy http:\/\/host:port`/);
+  assert.match(lines[1], /^OpenRouter sign-in needed: no OpenRouter key on this computer yet\. Show the user the line above, this link and the two sentences after it:$/);
+  const second = linkOf(text);
+  assert.ok(second && second !== first, 'a new link');
+  for (const t of [text, page.body, ...s.logs]) {
+    assert.ok(!t.includes(code), 'the code is in no text');
+    assert.ok(!t.includes(exchange.body.code_verifier), 'the verifier is in no text');
+  }
+  // Said once.
+  assert.doesNotMatch(await message(run(s)), /did not finish/);
+  assert.equal(readStoredKey(s.stateDir), null);
+});
+
+test('eyes_stats after a sign-in that did not finish starts with the reason', async () => {
+  const s = setup();
+  s.deps.signInTimeoutMs = 100;
+  const first = linkOf((await eyesStats({}, s.ctx, s.deps)));
+  assert.ok(first);
+  const w = await startSignIn({ stateDir: s.stateDir, env: {} });
+  await held(w.finished);
+  const stats = await eyesStats({}, s.ctx, s.deps);
+  const lines = stats.split('\n');
+  assert.equal(lines[0], 'eyes_stats');
+  assert.equal(lines[1], 'The last OpenRouter sign-in did not finish: no answer from the browser within 0 s');
+  assert.match(lines[2], /^missing: OpenRouter sign-in needed: no OpenRouter key on this computer yet\. Show the user this link/);
+  assert.ok(linkOf(stats) && linkOf(stats) !== first);
+  assert.doesNotMatch(await eyesStats({}, s.ctx, s.deps), /did not finish/);
+});
+
+test('before a link, OpenRouter refusing this network (HTTP 403) gets the proxy advice instead of a link; no listener', async () => {
+  const s = setup({ raw: { '/endpoints/zdr': denied } });
+  s.deps.listen = async () => assert.fail('no listener for a link that cannot work');
+  const text = await message(run(s));
+  assert.equal(
+    text,
+    "OpenRouter sign-in needed: no OpenRouter key on this computer yet, but no sign-in link is given: OpenRouter refused this computer's request (GET /endpoints/zdr: HTTP 403 (Access denied by security policy.)), so it would refuse the key exchange after the sign-in too. OpenRouter refuses requests from this network (some regions are blocked). A proxy is needed: set a proxy for this install with `cheap-eyes set https_proxy http://host:port` (a proxy in a region OpenRouter serves; http://<USER>:<PASS>@host:port when it needs a login), then restart the server (over stdio: restart the client, such as Claude Code, Codex or Claude Desktop); or set HTTPS_PROXY=<proxy URL> and NODE_USE_ENV_PROXY=1 in the environment of the server and restart it\nTell the user this; once the proxy is set and the server restarted, ask again and the sign-in link comes.",
+  );
+  const stats = await eyesStats({}, s.ctx, s.deps);
+  assert.match(stats, /^missing: OpenRouter sign-in needed: no OpenRouter key on this computer yet, but no sign-in link is given: /m);
+  assert.doesNotMatch(stats, /openrouter\.ai\/auth/);
+  assert.ok(s.calls.every((c) => c.auth === null), 'the check carries no key');
+});
+
+test('a sign-in refused at the exchange, then the network refused: the reason first, then the proxy advice, no link', async () => {
+  let blocked = false;
+  const s = setup({ raw: { '/auth/keys': denied, '/endpoints/zdr': () => (blocked ? denied() : null) } });
+  const first = linkOf(await message(run(s)));
+  const w = await startSignIn({ stateDir: s.stateDir, env: {}, fetch: s.deps.fetch });
+  assert.equal((await answerWithPage(first)).status, 200);
+  await held(w.finished);
+  blocked = true;
+  clearCatalogCache();
+  const text = await message(run(s));
+  assert.match(text, /^The last OpenRouter sign-in did not finish: POST \/auth\/keys: HTTP 403 \(Access denied by security policy\.\): OpenRouter refuses requests/);
+  assert.match(text, /\nOpenRouter sign-in needed: no OpenRouter key on this computer yet, but no sign-in link is given: /);
+  assert.equal(linkOf(text), undefined);
+});
+
+test('cheap-eyes login: OpenRouter refusing the network gives no link; a refused exchange says why on the terminal and the page', async () => {
+  const s = setup({ raw: { '/endpoints/zdr': denied } });
+  const lines = [];
+  const code = await login(s.stateDir, { out: (l) => lines.push(l), env: {}, fetch: s.deps.fetch, listen: async () => assert.fail('no listener'), openBrowser: () => assert.fail('no browser') });
+  assert.equal(code, 1);
+  assert.match(lines.join('\n'), /^cheap-eyes: no sign-in link: OpenRouter refused this computer's request \(GET \/endpoints\/zdr: HTTP 403 \(Access denied by security policy\.\)\)/);
+
+  const t = setup({ raw: { '/auth/keys': denied } });
+  const out = [];
+  let page = null;
+  const rc = await held(
+    login(t.stateDir, {
+      out: (l) => out.push(l),
+      env: {},
+      fetch: t.deps.fetch,
+      openBrowser: (url) => setImmediate(async () => (page = await answerWithPage(url))),
+    }),
+  );
+  assert.equal(rc, 1);
+  assert.match(out.join('\n'), /cheap-eyes: sign-in not finished: POST \/auth\/keys: HTTP 403 \(Access denied by security policy\.\): OpenRouter refuses requests from this network/);
+  for (let i = 0; i < 100 && !page; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.match(page.body, /Sign-in failed: POST \/auth\/keys: HTTP 403 .*; go back to the terminal\./);
+  assert.equal(readStoredKey(t.stateDir), null);
+});
+
+test('the browser page: plain text escaped in HTML; "still finishing" when the exchange takes too long', async () => {
+  const l = await listenForCode({ state: 's1', timeoutMs: 5000, backTo: 'the chat', pageWaitMs: 5000 });
+  const p = getPage(`http://127.0.0.1:${l.port}/callback?code=c1&state=s1`);
+  assert.equal(await l.done, 'c1');
+  l.answer({ ok: false, reason: `<script>alert("x")</script> & 'y'` });
+  const page = await p;
+  assert.match(page.body, /<p>Sign-in failed: &lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt; &amp; &#39;y&#39;; go back to the chat\.<\/p>/);
+  assert.doesNotMatch(page.body, /<script>/);
+  // An OpenRouter answer with markup reaches the page escaped too.
+  const s = setup({ raw: { '/auth/keys': () => new Response('{"error":"<img src=x onerror=alert(1)>"}', { status: 403 }) } });
+  const link = linkOf(await message(run(s)));
+  const e2e = await answerWithPage(link);
+  assert.match(e2e.body, /HTTP 403 \(&lt;img src=x onerror=alert\(1\)&gt;\)/);
+  assert.doesNotMatch(e2e.body, /<img/);
+
+  const slow = await listenForCode({ state: 's2', timeoutMs: 5000, backTo: 'the chat', pageWaitMs: 50 });
+  const late = await getPage(`http://127.0.0.1:${slow.port}/callback?code=c2&state=s2`);
+  assert.match(late.body, /<h1>Still finishing<\/h1><p>cheap-eyes is still finishing the sign-in: check the chat\.<\/p>/);
+  assert.equal(pageOf({ ok: true, what: 'key received' }, 'the terminal').includes('<h1>Signed in — key received</h1>'), true);
 });

@@ -1,7 +1,7 @@
 // `cheap-eyes check-config`: validate the settings and print what the server would use. No network.
 import fs from 'node:fs';
-import { configErrorAction, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, settingsUi } from './actions.js';
-import { launcherProxyPlan, switchOnInProcess } from './stdio-proxy.js';
+import { configErrorAction, envProxySource, maskProxyUrl, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, setProxyCommand, settingsUi } from './actions.js';
+import { launcherProxyPlan, settingsProxyOf, switchOnInProcess } from './stdio-proxy.js';
 import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
@@ -77,23 +77,32 @@ function tokenState(env, stateDir) {
 }
 
 // The proxy line: what the stdio server started here would use. The proxy a launcher
-// passes in CHEAP_EYES_HTTPS_PROXY is switched on in this process when Node can, so the
-// live checks go through it too. `failed()` marks the check as failed.
-function launcherProxyLine(env, opts, failed) {
-  const plan = opts.proxyPlan !== undefined ? opts.proxyPlan : launcherProxyPlan(env);
+// passes in CHEAP_EYES_HTTPS_PROXY, or else the https_proxy setting, is switched on in
+// this process when Node can, so the live checks go through it too. `failed()` marks the
+// check as failed. A https_proxy setting that a proxy of the environment overrides is
+// named with that. Never the proxy's login.
+function launcherProxyLine(env, opts, failed, loaded) {
+  const settings = settingsProxyOf(loaded);
+  const plan = opts.proxyPlan !== undefined ? opts.proxyPlan : launcherProxyPlan(env, { settings });
   if (plan?.error) {
     failed();
+    if (plan.fromSettings) return `${plan.error}; to fix: run cheap-eyes on Node 24.14 or newer (or 22.21 or newer), or remove it with \`${setProxyCommand('""')}\``;
     return `${plan.error}; to fix: ${configErrorAction({ envVar: PROXY_ENV }, settingsUi(env))}`;
   }
   if (plan?.mode === 'in-process') {
     const why = switchOnInProcess(plan, env);
     if (why) {
       failed();
-      return proxyFailText(why, env).replace('\n', '; ');
+      return proxyFailText(why, env, { fromSettings: plan.fromSettings }).replace('\n', '; ');
     }
   }
-  if (plan?.mode === 'restart') return `${proxyState(env)} in this process; ${PROXY_ENV} is set: the stdio server starts itself again through it (Node ${process.versions.node} has no http.setGlobalProxyFromEnv)`;
-  return proxyDescription(env);
+  if (plan?.mode === 'restart') {
+    const what = plan.fromSettings ? `the https_proxy setting (${maskProxyUrl(settings?.url)}) is set` : `${PROXY_ENV} is set`;
+    return `${proxyState(env)} in this process; ${what}: the stdio server starts itself again through it (Node ${process.versions.node} has no http.setGlobalProxyFromEnv)`;
+  }
+  const line = proxyDescription(env);
+  const over = settings && !plan ? envProxySource(env) : null;
+  return over ? `${line}; the https_proxy setting (${maskProxyUrl(settings.url)}) is not used: ${over} takes precedence` : line;
 }
 
 // The read roots line of the start message and of check-config.
@@ -197,7 +206,7 @@ export async function checkConfig(opts = {}) {
   out.push(`default tz:     ${c.time.default_tz}${note('time')}`);
   out.push(`openrouter key: ${keyState(env, stateDir.path)}`);
   let proxyFailed = false;
-  out.push(`proxy:          ${launcherProxyLine(env, opts, () => (proxyFailed = true))}`);
+  out.push(`proxy:          ${launcherProxyLine(env, opts, () => (proxyFailed = true), loaded)}`);
   out.push(`runtime:        ${nodeRuntime()}`);
   out.push(`http serve:     default bind ${DEFAULT_HOST} with localhost Host/Origin checks; any other --host has none (token only); no default read root`);
   out.push(`http token:     ${tokenState(env, stateDir.path)}`);

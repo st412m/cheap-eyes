@@ -3,8 +3,8 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { configErrorAction, noKeyText, proxyFailText, runtimeLine, settingsUi } from './actions.js';
-import { launcherProxyPlan, PROXY_ENV, rerun, restartStdio, switchOnInProcess } from './stdio-proxy.js';
+import { configErrorAction, envProxySource, maskProxyUrl, noKeyText, proxyFailText, runtimeLine, setProxyCommand, settingsUi } from './actions.js';
+import { launcherProxyPlan, PROXY_ENV, rerun, restartStdio, settingsProxyOf, switchOnInProcess } from './stdio-proxy.js';
 import { CappedLedger, DEFAULT_SUITE, loadSuite, renderMarkdown, runBench, suiteRoots } from './bench.js';
 import { ledgerFor } from './budget.js';
 import { checkConfig, rootsSummary } from './check-config.js';
@@ -18,7 +18,7 @@ import { openBrowser, realIo, runInit } from './init.js';
 import { accountLine } from './models.js';
 import { AUTO, capFor, capText, pinDate, pinPath, probeTable, usesAuto } from './pick.js';
 import { eyesRun, pickAgain, resolveModelChoice } from './run.js';
-import { missingFolders, SETTABLE, valueAt, writeSetting } from './set.js';
+import { missingFolders, SETTABLE, shownValue, valueAt, writeSetting } from './set.js';
 import { login, logout, resolveKey } from './signin.js';
 import { modelsReport } from './stats.js';
 import { connectionLines, envOverrides, readStored, replaceToken, resolveToken, tokenPath } from './token.js';
@@ -41,6 +41,8 @@ Usage:
                                        --new replaces the saved token
   cheap-eyes set <key> [<value>...]    write a setting into the settings file;
                                        no value: back to the default
+                                       (set https_proxy http://host:port: a proxy
+                                       for OpenRouter; set https_proxy "" removes it)
   cheap-eyes init [--client C] [--roots <dir>...] [--proxy URL] [--no-browser] [--yes]
                                        set-up on a terminal: network, key (browser
                                        sign-in or paste), folders, models, client
@@ -88,24 +90,64 @@ function settingsLine(loaded) {
 // the client still gets the tool list and every call answers with the error. The proxy
 // of the launcher goes on first: in this process, or by starting again as a child.
 async function startStdio(roots) {
-  const plan = launcherProxyPlan();
+  const plan = launcherProxyPlan(process.env, { settings: settingsProxy() });
   if (plan?.mode === 'restart') {
-    console.error(`cheap-eyes: Node ${process.versions.node} has no http.setGlobalProxyFromEnv: starting again through the proxy in ${PROXY_ENV}`);
+    console.error(`cheap-eyes: Node ${process.versions.node} has no http.setGlobalProxyFromEnv: starting again through the proxy in ${proxyName(plan)}`);
     restartStdio(plan.env, roots, {
       onFail: (why, input) => {
         console.error(`cheap-eyes: the restart through the proxy failed: ${why}`);
-        void serveStdioHere(roots, proxyFailText(why, process.env, { restarted: true }), input);
+        void serveStdioHere(roots, proxyFailText(why, process.env, { restarted: true, fromSettings: plan.fromSettings }), input);
       },
     });
     return null;
   }
   let setup = null;
-  if (plan?.error) setup = `settings cannot be used: ${configErrorText(Object.assign(new Error(plan.error), { name: 'ConfigError', kind: 'env', envVar: PROXY_ENV }))}`;
+  if (plan?.error) setup = proxyPlanErrorText(plan);
   if (plan?.mode === 'in-process') {
     const why = switchOnInProcess(plan);
-    if (why) setup = proxyFailText(why);
+    if (why) setup = proxyFailText(why, process.env, { fromSettings: plan.fromSettings });
   }
   return serveStdioHere(roots, setup);
+}
+
+// The https_proxy of the settings in force here, or null (also when the settings do not
+// load: the command reports that itself).
+function settingsProxy() {
+  try {
+    return settingsProxyOf(loadConfig());
+  } catch {
+    return null;
+  }
+}
+
+function proxyName(plan) {
+  return plan.fromSettings ? 'the https_proxy setting' : PROXY_ENV;
+}
+
+// A proxy plan that cannot be used: the error and what to fix (never the URL).
+function proxyPlanErrorText(plan) {
+  if (plan.fromSettings) return `settings cannot be used: ${plan.error}\nto fix: run cheap-eyes on Node 24.14 or newer (or 22.21 or newer), or remove the proxy with \`${setProxyCommand('""')}\` to connect directly, then restart the server`;
+  return `settings cannot be used: ${configErrorText(Object.assign(new Error(plan.error), { name: 'ConfigError', kind: 'env', envVar: PROXY_ENV }))}`;
+}
+
+// The proxy of the launcher, or else the https_proxy setting, for a command that talks to
+// OpenRouter (serve, login, check-config --live, models, bench): switched on in this
+// process, or the command runs again as a child through it. Returns null to go on here,
+// or the exit code (of the child, or 1 when the proxy cannot be used).
+async function proxyForCommand(loaded, argv) {
+  const plan = launcherProxyPlan(process.env, { settings: settingsProxyOf(loaded) });
+  if (!plan) return null;
+  if (plan.error) {
+    console.error(`cheap-eyes: ${proxyPlanErrorText(plan).replace(/^settings cannot be used: /, '')}`);
+    return 1;
+  }
+  if (plan.mode === 'restart') return rerun(plan.env, argv);
+  const why = switchOnInProcess(plan);
+  if (why) {
+    console.error(`cheap-eyes: ${proxyFailText(why, process.env, { fromSettings: plan.fromSettings })}`);
+    return 1;
+  }
+  return null;
 }
 
 // The stdio server of this process. `setup`: a message for the setup state, or null to
@@ -169,7 +211,7 @@ function setCommand(rest) {
     console.error(`cheap-eyes: ${e.message}\nnothing was written`);
     return 1;
   }
-  const out = [r.removed ? `${key} removed from ${r.file}` : `${key} = ${JSON.stringify(r.value)} written to ${r.file}`];
+  const out = [r.removed ? `${key} removed from ${r.file}` : `${key} = ${shownValue(key, r.value, maskProxyUrl)} written to ${r.file}`];
   if (!target.source.startsWith('user config')) out.push(`${r.file} is the settings file in force here (${target.source})${hit ? '' : '; it was created'}`);
   for (const p of missingFolders(key, r.value)) out.push(`warning: folder does not exist: ${p} (written anyway)`);
   let now = null;
@@ -190,6 +232,11 @@ function setCommand(rest) {
     }
   }
   if (key === 'read_roots') out.push('note: folders given to the server as arguments (a desktop extension, a client config) override this list');
+  if (key === 'https_proxy') {
+    const env = envProxySource();
+    if (env) out.push(`warning: ${env} is set here and takes precedence over https_proxy of the settings file`);
+    if (!r.removed && /^[a-z]+:\/\/[^/@]*@/i.test(String(r.value))) out.push(`note: the login in the proxy URL is stored in plain text in ${r.file} (readable by whoever can read that file)`);
+  }
   out.push('A running server uses the change after a restart (over stdio: restart the client, such as Claude Code or Claude Desktop).');
   console.log(out.join('\n'));
   return 0;
@@ -227,6 +274,8 @@ async function modelsCommand(rest) {
     console.error(`cheap-eyes: ${e.message}`);
     return 1;
   }
+  const proxied = await proxyForCommand(loaded, ['models', ...rest]);
+  if (proxied !== null) return proxied;
   try {
     const records = await readUsage(loaded.stateDir.path);
     const or = new OpenRouter({ key: resolveKey({ stateDir: loaded.stateDir.path }).key });
@@ -250,6 +299,8 @@ async function pickCommand() {
     console.error(`cheap-eyes: ${configErrorText(e)}`);
     return 1;
   }
+  const proxied = await proxyForCommand(loaded, ['models', '--pick']);
+  if (proxied !== null) return proxied;
   fs.mkdirSync(loaded.resultsDir, { recursive: true });
   const cap = capFor(loaded.config);
   console.error(`cheap-eyes: picking models (cap ${capText(cap)}); each probe is a paid call`);
@@ -315,6 +366,8 @@ async function benchCommand(rest) {
     console.error(`cheap-eyes: ${e.message}`);
     return 1;
   }
+  const proxied = await proxyForCommand(loaded, ['bench', ...rest]);
+  if (proxied !== null) return proxied;
   const { config } = loaded;
   const used = [...new Set(suite.cases.filter((c) => !modes || modes.includes(c.mode)).map((c) => c.mode))];
   let models = list(opts.models);
@@ -380,6 +433,9 @@ async function serveCommand(rest) {
     console.error(`cheap-eyes: ${configErrorText(e)}`);
     return 1;
   }
+  // Before the token: a run through the proxy generates and shows it itself.
+  const proxied = await proxyForCommand(loaded, ['serve', ...rest]);
+  if (proxied !== null) return proxied;
   let tok;
   try {
     tok = resolveToken({ tokenFile: opts['token-file'], env: process.env, stateDir: loaded.stateDir.path });
@@ -480,6 +536,10 @@ async function keyCommand(cmd, rest) {
     console.error(`cheap-eyes: ${configErrorText(e)}`);
     return 1;
   }
+  if (cmd === 'login') {
+    const proxied = await proxyForCommand(loaded, ['login', ...rest]);
+    if (proxied !== null) return proxied;
+  }
   const term = realIo();
   const io = { out: (l) => console.log(l), openBrowser: (url) => openBrowser(url), noBrowser, ask: term.ask, isTTY: term.isTTY };
   return cmd === 'login' ? login(loaded.stateDir.path, io) : logout(loaded.stateDir.path, io);
@@ -515,7 +575,7 @@ async function main(rawArgv) {
     }
     // The network checks go through the launcher's proxy as the stdio server does: on a
     // Node without http.setGlobalProxyFromEnv, in a child started with it.
-    const plan = launcherProxyPlan();
+    const plan = launcherProxyPlan(process.env, { settings: settingsProxy() });
     if (live && plan?.mode === 'restart') return rerun(plan.env, ['check-config', '--live']);
     const { code, text } = await checkConfig({ live, proxyPlan: plan });
     console.log(text);

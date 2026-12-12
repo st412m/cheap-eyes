@@ -114,7 +114,7 @@ test('both ways the readers of the proxy see the same: Node agents, proxyState, 
   for (const [env, via] of [[target, 'switched on in this process'], [restart, 'in a restarted process']]) {
     assert.equal(proxyState(env, [], '24.22.1'), 'HTTPS_PROXY set');
     assert.deepEqual(proxyFor(u, env, '24.22.1', []), { host: 'proxy.test' });
-    assert.equal(proxyDescription(env, [], '24.22.1'), `HTTPS_PROXY set (from CHEAP_EYES_HTTPS_PROXY, ${via})`);
+    assert.equal(proxyDescription(env, [], '24.22.1'), `HTTPS_PROXY set (from CHEAP_EYES_HTTPS_PROXY, ${via}): http://proxy.test:3128`);
   }
   assert.equal(launcherProxyPlan(target, { setGlobal: () => {} }), null, 'switched on once');
 });
@@ -277,7 +277,7 @@ test('stdio on a Node with setGlobalProxyFromEnv switches the proxy on in the sa
   try {
     await srv.request('initialize', INIT);
     const r = await srv.request('tools/call', { name: 'eyes_stats', arguments: {} });
-    assert.match(r.result.content[0].text, /^runtime: Node \S+; proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\)$/m);
+    assert.match(r.result.content[0].text, /^runtime: Node \S+; proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\): http:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:9$/m);
     await waitFor(srv, /on stdio/);
     assert.match(srv.stderr(), /fixture: setGlobalProxyFromEnv called; NODE_USE_ENV_PROXY=1/);
     assert.doesNotMatch(srv.stderr(), /starting again/);
@@ -349,12 +349,12 @@ test('a 403 with a settings UI points to its proxy setting, whatever HTTPS_PROXY
   assert.match(regionBlockedText(inherited), /the proxy is not in use: HTTPS_PROXY is set, but without NODE_USE_ENV_PROXY=1 Node ignores it/, 'without a settings UI the inherited variable is still named');
 });
 
-test('eyes_stats names the runtime and the proxy path, never the proxy URL', async () => {
+test('eyes_stats names the runtime and the proxy path, the proxy with its login masked', async () => {
   const d = tmpDir();
   const ctx = { config: parseConfig({ read_roots: [d] }), stateDir: { path: path.join(d, 'state') }, resultsDir: path.join(d, 'state', 'results') };
   const env = { CHEAP_EYES_HTTPS_PROXY: FAKE_PROXY, HTTPS_PROXY: FAKE_PROXY, https_proxy: FAKE_PROXY, NODE_USE_ENV_PROXY: '1', CHEAP_EYES_PROXY_VIA: 'in-process' };
   const text = await eyesStats({}, ctx, { key: null, env, versions: { node: '24.22.1', electron: '45.2.1' } });
-  assert.match(text, /^runtime: Node 24\.22\.1 \(built into an application: Electron 45\.2\.1\); proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\)$/m);
+  assert.match(text, /^runtime: Node 24\.22\.1 \(built into an application: Electron 45\.2\.1\); proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\): http:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:9$/m);
   assert.ok(!text.includes('FAKE-pass'));
   const plain = await eyesStats({}, ctx, { key: null, env: {}, versions: { node: '22.22.0' } });
   assert.match(plain, /^runtime: Node 22\.22\.0; proxy: direct$/m);
@@ -367,7 +367,7 @@ test('check-config shows the proxy the stdio server would use and fails on one i
   const calls = [];
   const on = await checkConfig({ env, proxyPlan: launcherProxyPlan(env, { setGlobal: (e) => calls.push(e.HTTPS_PROXY) }) });
   assert.equal(on.code, 0, on.text);
-  assert.match(on.text, /^proxy: {10}HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\)$/m);
+  assert.match(on.text, /^proxy: {10}HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\): http:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:9$/m);
   assert.match(on.text, /^runtime: {8}Node /m);
   assert.deepEqual(calls, [FAKE_PROXY]);
   const env2 = { ...base, CHEAP_EYES_HTTPS_PROXY: FAKE_PROXY };
