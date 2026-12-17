@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.2 — 2026-12-17
+
+### Fixed
+
+- **Secrets after another pair on a line are now masked.** A password, token or key
+  after a field such as `user=bob` could be sent to the model unchanged. This also
+  affected secrets inside quoted log messages. All earlier versions are affected.
+  If you sent a file containing a secret in this position, rotate that secret.
+- **AWS access key ids and Slack tokens are now masked on their own**, without
+  needing a secret key name beside them.
+- **Numeric token counters stay readable.** Numbers under keys such as `token_count`
+  or `prompt_token_budget` no longer turn into `[token]`. Numbers under secret keys
+  such as `password` and `otp_token` are still masked.
+- **Requests try the cheapest eligible ZDR endpoint first** (`provider.sort: "price"`),
+  both with and without a price cap. That endpoint may be slower.
+- **HTML, EPUB chapters and mail no longer include stray DOCTYPE text.** With
+  doclines 0.1.2, a DOCTYPE with an internal subset no longer leaves `]>` or pieces of
+  declarations in the extracted text. Entities declared there are never read or
+  expanded.
+
 ## 0.4.1 — 2026-12-12
 
 ### Fixed

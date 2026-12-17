@@ -168,9 +168,9 @@ More: [security](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md
 
 - **OpenRouter answers 403 "Access denied by security policy".** OpenRouter refuses
   some regions. Set `https_proxy` and restart.
-- **The app stops at start: `token from env CHEAP_EYES_HTTP_TOKEN: HTTP token too short`
-  (or `may contain only …`).** The `http_token` option holds a value of your own that
-  the server does not accept. Clear it (a token is generated) or put in a longer one.
+- **The app stops at start with `HTTP token too short` (or `may contain only …`).**
+  Check the `http_token` option and `CHEAP_EYES_HTTP_TOKEN` environment variable.
+  Clear the option (a token is generated) or put in a longer value.
 - **The log says the http_token option could not be written.** The token is in
   `/data/token` and works; the log line names the `docker exec` command that shows it.
 - **No model passes the pick.** The refusal names each tried id and why. Allow more

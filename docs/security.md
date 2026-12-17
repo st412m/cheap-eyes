@@ -106,7 +106,9 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
   Reality) → `[key]`; exactly 32 hex characters → `[id]` (40-character commit SHAs and
   short hashes survive); mixed-case alphanumerics 28–40 long with a digit →
   `[token]`; `sk-…` keys → `[key]`; GitHub tokens (`ghp_…`, `github_pat_…`), JWTs and
-  Telegram bot tokens → `[token]`.
+  Telegram bot tokens → `[token]`. AWS access key ids starting with `AKIA` or `ASIA`,
+  and Slack tokens starting with `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` →
+  `[token]`.
 - **Headers:** the value of an `Authorization` header and `Bearer <value>` →
   `[token]`.
 - **Key–value secrets** in JSON, YAML, env and INI form: the value is masked when the
@@ -115,6 +117,13 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
   (`bot_token`, `apiKey` and `api_access_key` are masked; `max_tokens` and
   `cache_key` are not; `PWD` and `OLDPWD` are exempt). A YAML block value (`|`, `>`)
   under such a key is masked line by line.
+- **Several pairs on one line:** a secret after a non-secret pair is masked too,
+  including inside a quoted log message. Quotes around surrounding fields stay in
+  place.
+- **Token counters:** numeric values under counter keys such as `token_count` and
+  `prompt_token_budget` stay readable when the rest of the key name does not mark a
+  secret. Values under `password`, `token`, `otp_token` and `secret_token_count` are
+  still masked even when they are numbers.
 - **URLs:** credentials before `@` become `scheme://[token]@host`; VLESS/Reality
   query values `pbk=` and `sid=` are masked.
 - **PEM blocks** → `[key]`.

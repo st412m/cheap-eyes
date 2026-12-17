@@ -35,8 +35,12 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 
 - **The model has no tools.** It can't open files, browse or call anything. It sees
   only the numbered lines cheap-eyes chose to send.
-- **Secrets are masked before anything leaves your machine.** Passwords, tokens and
-  keys become `[token]`, `[key]` and so on, in the files and in the task.
+- **Secrets are masked before anything leaves your machine.** Passwords, AWS access
+  key ids, Slack tokens and other keys become `[token]`, `[key]` and so on, in the
+  files and in the task. Numeric token counters such as `token_count` stay readable.
+  Any UUID becomes `[uuid]`, and any 32-character hex string, including an MD5 hash,
+  becomes `[id]`. A string of mixed-case letters and digits that is 28–40 characters
+  long becomes `[token]`; masking too much is preferred over sending a key.
 - **Only Zero Data Retention providers.** Those are providers that don't store your
   prompts. cheap-eyes talks only to OpenRouter and asks for them on every call.
 - **Every quote and line reference is checked mechanically** against the lines that
@@ -273,7 +277,7 @@ in the environment, folders are mounted under `/input`, and the log shows the co
 path once:
 
 ```sh
-docker run -d --name cheap-eyes -p 127.0.0.1:3400:3400 -e CHEAP_EYES_OPENROUTER_KEY=<OPENROUTER_KEY> -v cheap-eyes-data:/data -v /home/me/notes:/input/notes:ro ghcr.io/st412m/cheap-eyes:0.4.1
+docker run -d --name cheap-eyes -p 127.0.0.1:3400:3400 -e CHEAP_EYES_OPENROUTER_KEY=<OPENROUTER_KEY> -v cheap-eyes-data:/data -v /home/me/notes:/input/notes:ro ghcr.io/st412m/cheap-eyes:0.4.2
 ```
 
 `compose.example.yaml` is the same for Compose.

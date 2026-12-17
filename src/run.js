@@ -64,7 +64,7 @@ export function buildRequestBody({ modelId, params, system, user, maxTokens, max
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    provider: { zdr: true, data_collection: 'deny', ...(maxPrice ? { max_price: { prompt: maxPrice.prompt, completion: maxPrice.completion } } : {}) },
+    provider: { zdr: true, data_collection: 'deny', sort: 'price', ...(maxPrice ? { max_price: { prompt: maxPrice.prompt, completion: maxPrice.completion } } : {}) },
     plugins: [{ id: 'context-compression', enabled: false }],
     max_completion_tokens: maxTokens,
   };

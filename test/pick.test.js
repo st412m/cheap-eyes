@@ -237,7 +237,7 @@ test('first job picks: probes in order until two pass, pins both, runs on the fi
   assert.match(r.header, /\nprobes: p\/bad failed \(missing L9\); p\/two ok; p\/three ok; total \$0\.000300\n/);
   // Probes and the job use the normal request: ZDR, reasoning off, the built-in cap.
   for (const c of [...mock.probes(), ...mock.jobs()]) {
-    assert.deepEqual(c.body.provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 4 } });
+    assert.deepEqual(c.body.provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 4 } });
     assert.deepEqual(c.body.reasoning, { effort: 'none' });
   }
   assert.equal(mock.probes()[0].body.messages[1].content.includes(PROBE_TASK), true);
@@ -331,7 +331,7 @@ test('dry_run never probes and never writes a pin; without a pin: not picked yet
   assert.match(r.header, /\nmodel: auto \(not picked yet\)\n/);
   assert.match(r.header, /input budget ~\d+ tokens each \(32000 tokens; no model picked yet\)/);
   assert.equal(r.bodies[0].model, null);
-  assert.deepEqual(r.bodies[0].provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 4 } });
+  assert.deepEqual(r.bodies[0].provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 4 } });
   const m = setup({ max_context: 9000 });
   const rm = await eyesRun(job(m, { dry_run: true }), m.ctx, deps(m, mockFetch()));
   assert.match(rm.header, /\(max_context 9000; no model picked yet\)/);
@@ -702,7 +702,7 @@ test('eyes_run: "no price cap set" in the result, dry_run and async headers only
   const mock = mockFetch();
   const r = await eyesRun(job(s), s.ctx, deps(s, mock));
   assert.ok(r.header.split('\n').includes(NO_CAP_RUN), r.header);
-  assert.deepEqual(mock.jobs()[0].body.provider, { zdr: true, data_collection: 'deny' });
+  assert.deepEqual(mock.jobs()[0].body.provider, { zdr: true, data_collection: 'deny', sort: 'price' });
   const dry = await eyesRun(job(s, { dry_run: true }), s.ctx, deps(s, mock));
   assert.ok(dry.header.split('\n').includes(NO_CAP_RUN), dry.header);
   assert.equal(dry.bodies[0].provider.max_price, undefined);

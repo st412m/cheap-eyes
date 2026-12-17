@@ -51,3 +51,26 @@ test('key–value rule on hostile shapes stays linear', () => {
   for (const s of hostile) total += timed(() => new Masker().maskText(s));
   assert.ok(total < 2 * LIMIT_MS, `${total.toFixed(0)} ms`);
 });
+
+for (const [i, unit] of ['token_count=1 ', 'user=bob ', 'password:"', 'AKIA', 'xoxb-', 'a = '].entries()) {
+  test('mask 0.4.2 perf: hostile input ' + i + ' under 1 s', () => {
+    const input = rep(unit);
+    for (const [name, re] of new Masker().rules) {
+      const ms = timed(() => {
+        re.lastIndex = 0;
+        input.replace(re, (m) => m);
+      });
+      assert.ok(ms < LIMIT_MS, name + ': ' + ms.toFixed(0) + ' ms');
+    }
+    const ms = timed(() => new Masker().maskText(input));
+    assert.ok(ms < LIMIT_MS, 'Masker: ' + ms.toFixed(0) + ' ms');
+  });
+}
+
+for (const [i, unit] of ['user="a ', 'a="b" ', "a='", 'a="x=\'', 'msg="token: " '].entries()) {
+  test('mask 3b perf: quoted hostile input ' + i + ' under 2 s', (t) => {
+    const ms = timed(() => new Masker().maskText(rep(unit)));
+    t.diagnostic('input ' + i + ': ' + ms.toFixed(2) + ' ms');
+    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
+  });
+}

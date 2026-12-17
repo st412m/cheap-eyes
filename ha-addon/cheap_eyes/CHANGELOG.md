@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.2 — 2026-12-17
+
+### Fixed
+
+- Secrets after another pair on a line, including inside quoted log messages, are
+  now masked. All earlier versions could send them to the model unchanged. Rotate
+  any secret you sent in this position.
+- AWS access key ids and Slack tokens are masked even without a secret key name.
+- Numeric token counters such as `token_count` stay readable; numeric passwords and
+  tokens are still masked.
+- Requests try the cheapest eligible ZDR endpoint first, with or without a price
+  cap. That endpoint may be slower.
+- HTML, EPUB chapters and mail no longer include pieces of a DOCTYPE internal
+  subset (doclines 0.1.2). Declared entities are never read or expanded.
+
 ## 0.4.1 — 2026-12-12
 
 - No change for Home Assistant: this release fixes two Windows-only problems of the

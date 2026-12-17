@@ -179,3 +179,164 @@ test('masking never changes the number of lines', () => {
   const text = 'a\npassword: x\n-----BEGIN X-----\nq\n-----END X-----\n';
   assert.equal(mask(text).out.split('\n').length, text.split('\n').length);
 });
+
+for (const prefix of ['AKIA', 'ASIA']) {
+  for (const [label, wrap] of [
+    ['alone', (s) => s], ['sentence', (s) => 'found ' + s + ' here'],
+    ['comma', (s) => s + ','], ['pair', (s) => 'key = ' + s],
+  ]) {
+    test('mask 0.4.2 aws_key_id: ' + prefix + ' ' + label, () => {
+      const { out, counts } = mask(wrap(j(prefix, 'FAKE', '012345678901')));
+      assert.ok(out === wrap('[token]'), 'AWS key id is masked');
+      assert.deepEqual(counts, { aws_key_id: 1 });
+    });
+  }
+}
+
+for (const kind of ['a', 'b', 'p', 'r', 's']) {
+  for (const [label, wrap] of [
+    ['alone', (s) => s], ['sentence', (s) => 'found ' + s + ' here'],
+    ['comma', (s) => s + ','], ['pair', (s) => 'key = ' + s],
+  ]) {
+    test('mask 0.4.2 slack_token: ' + kind + ' ' + label, () => {
+      const { out, counts } = mask(wrap(j('xox', kind, '-', 'Fake-0123456789')));
+      assert.ok(out === wrap('[token]'), 'Slack token is masked');
+      assert.deepEqual(counts, { slack_token: 1 });
+    });
+  }
+}
+
+const kvRegressions = [
+  ['user=bob password=', j('hun', 'ter2')],
+  ['level=info msg=ok token=', j('abc', '123')],
+  ['time: 12:00 password: ', j('hun', 'ter2')],
+  ['psql host=db user=bob password=', j('hun', 'ter2')],
+  ['max_tokens=5 api_key=', j('abc', 'def')],
+  ['token_count=1842 password=', j('hun', 'ter2')],
+  ['password: ', j('123', '456')],
+  ['password=', j('80', '00')],
+  ['token: ', j('483', '920')],
+  ['otp_token: ', j('483', '920')],
+  ['auth_token: ', j('12345678', '90123456')],
+  ['api_key: ', j('1234', '5678')],
+  ['client_secret = ', '"' + j('902', '10') + '"', '"[token]"'],
+  ['token_count: ', j('a', 'bc')],
+  ['password: ', j('123 ', '456 ', 'abc')],
+  ['password=', '"' + j('abc ', 'token_count=5 ', 'def') + '"', '"[token]"'],
+  ['secret_token_count: ', j('', '5')],
+  ['auth_key_token_count: ', j('', '5')],
+];
+for (const [i, [head, value, replacement = '[token]']] of kvRegressions.entries()) {
+  test('mask 0.4.2 kv_secret: case ' + i, () => {
+    const { out, counts } = mask(head + value);
+    assert.ok(out === head + replacement, 'secret value is masked and preceding pairs stay');
+    assert.deepEqual(counts, { kv_secret: 1 });
+  });
+}
+
+const counterRegressions = [
+  'token_count: 1842', 'prompt_token_budget = 8000', '"token_count": 1842,',
+  '"token_count": "1842"', 'tokenCount: 7', 'token_ratio: 0.75', 'token_delta=-12',
+  'token_limit: 1,842', 'token_limit: 1_842', 'token_count: 1842 of 8000',
+  'token_price: 1e-6', 'token_count=1842 status=ok dur=3s',
+  "token_budget: '+1_234.50e-2'", 'token_delta: -1_000.25E+2',
+];
+for (const [i, input] of counterRegressions.entries()) {
+  test('mask 0.4.2 counter retained: case ' + i, () => {
+    const { out, counts } = mask(input);
+    assert.equal(out, input);
+    assert.deepEqual(counts, {});
+  });
+}
+
+for (const [i, input] of [
+  j('AKIA', ' short'), j('xox', 'b-short'), j('M', 'AKIA', 'FAKE', '012345678901'),
+  j('AKIA', 'FAKE', '012345678901', 'X'), j('AKIA', 'FAKE', '012345678901', '7'),
+  j('1', 'ASIA', 'FAKE', '012345678901'), j('a', 'xox', 'b-', 'Fake-0123456789'),
+  'max_tokens: 16000', 'user=bob host=db port=5432',
+].entries()) {
+  test('mask 0.4.2 untouched: case ' + i, () => {
+    const { out, counts } = mask(input);
+    assert.ok(out === input, 'non-secret neighbour is unchanged');
+    assert.deepEqual(counts, {});
+  });
+}
+
+test('mask 0.4.2 counts one hit per value across rules and pairs', () => {
+  const { out, counts } = mask(j('AKIA', 'FAKE', '012345678901') + ' ' + j('xox', 'b-', 'Fake-0123456789') + '\nuser=bob password="' + j('a', 'bc') + '" token="' + j('d', 'ef') + '"');
+  assert.ok(out === '[token] [token]\nuser=bob password="[token]" token="[token]"');
+  assert.deepEqual(counts, { aws_key_id: 1, slack_token: 1, kv_secret: 2 });
+});
+
+const quotedRegressions = [
+  ['JSON label prompt', '{"label":"Enter password: ","password":"' + j('hun', 'ter2') + '"}', '{"label":"Enter password: ","password":"[token]"}'],
+  ['double-quoted log prompt', 'msg="token: " password="' + j('hun', 'ter2') + '"', 'msg="token: " password="[token]"'],
+  ['single-quoted log prompt', "a='token: ' api_key='" + j('abc', 'def') + "'", "a='token: ' api_key='[token]'"],
+  ['secret inside quoted message', '{"message":"login user=bob password=' + j('hun', 'ter2') + '","ok":true}', '{"message":"login user=bob password=[token]","ok":true}'],
+  ['apostrophe in double quotes', '{"a":"it\'s","password":"' + j('hun', 'ter2') + '"}', '{"a":"it\'s","password":"[token]"}'],
+  ['quoted counter before password', 'token_count="5" password="' + j('hun', 'ter2') + '"', 'token_count="5" password="[token]"'],
+];
+for (const [label, input, expected] of quotedRegressions) {
+  test('mask 3b regression: ' + label, () => {
+    const { out, counts } = mask(input);
+    assert.equal(out, expected);
+    assert.deepEqual(counts, { kv_secret: 1 });
+  });
+}
+
+const OLD_KV = /(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{1,64})\1([ \t]*[:=][ \t]*)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"',;{}#][^\s,;{}]*(?:[ \t]+[^\s,;{}#][^\s,;{}]*)*))/g;
+const OLD_SKIP = /^(?:|null|true|false|none|~|[|>][0-9+-]{0,2}|!secret(?:\s.*)?|\$\{.*\}|\{\{.*\}\})$/i;
+const OLD_MASK = /^(?:\[[a-z_]+\]|<[A-Z][A-Z_]*>)$/;
+
+function oldKvMask(text) {
+  return text.replace(OLD_KV, (m, q, key, sep, dq, sq, bare) => {
+    if (!isSecretKey(key)) return m;
+    const value = dq ?? sq ?? bare ?? '';
+    if (OLD_SKIP.test(value.trim()) || OLD_MASK.test(value.trim())) return m;
+    const wrap = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
+    return q + key + q + sep + wrap + '[token]' + wrap;
+  });
+}
+
+test('mask 3b differential: preserves secrets hidden by 0.4.1 on 20000 seeded strings', () => {
+  let state = 0x4123b;
+  const next = (n) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return Math.floor((state / 0x100000000) * n);
+  };
+  const choose = (items) => items[next(items.length)];
+  const keys = ['password', 'api_key', 'client_secret', 'otp_token', 'label', 'msg', 'a', 'user', 'token_count', 'prompt_token_budget'];
+  const separators = [', ', ',', '; ', ' '];
+  let checked = 0;
+  const losses = [];
+  for (let i = 0; i < 20000; i++) {
+    const markers = [];
+    const pairs = [];
+    for (let k = 0, count = 2 + next(5); k < count; k++) {
+      const key = choose(keys);
+      const quote = choose(['"', "'", '']);
+      const marker = j('sentinel', String(i), 'v', String(k), 'z');
+      let value;
+      if (['password', 'api_key', 'client_secret', 'otp_token'].includes(key)) {
+        value = marker;
+        markers.push(marker);
+      } else if (['token_count', 'prompt_token_budget'].includes(key)) {
+        value = choose(['5', '-12', '1_842', '1e-6']);
+      } else {
+        value = quote ? choose(['Enter password: ', 'token: ', 'ok', quote === '"' ? "it's" : 'plain']) : 'bob';
+      }
+      const keyQuote = quote && next(2) ? quote : '';
+      pairs.push(keyQuote + key + keyQuote + choose(['=', ':', ': ', ' = ']) + quote + value + quote);
+    }
+    const input = pairs.join(choose(separators));
+    const old = oldKvMask(input);
+    const current = mask(input).out;
+    for (const marker of markers) {
+      if (old.includes(marker)) continue;
+      checked++;
+      if (current.includes(marker)) losses.push({ sample: i, marker });
+    }
+  }
+  assert.ok(checked > 10000, 'the corpus exercises old-rule masks');
+  assert.equal(losses.length, 0, 'old-rule secret losses: ' + JSON.stringify(losses.slice(0, 5)));
+});

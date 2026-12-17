@@ -31,8 +31,10 @@ For every `eyes_run` call:
    files). Large inputs are split into chunks that fit the model's live context, with a
    small overlap; lines and file headers are never split.
 5. **Call** `POST https://openrouter.ai/api/v1/chat/completions` with Zero Data
-   Retention required (`provider: {zdr: true, data_collection: "deny"}`) and prompt
-   compression off. Retries on 429/5xx, then the next model id of the alias. A chunk
+   Retention required (`provider: {zdr: true, data_collection: "deny", sort: "price"}`)
+   and prompt compression off. The cheapest eligible endpoint is tried first, with or
+   without a price cap, and may be slower than other endpoints. Retries on 429/5xx,
+   then the next model id of the alias. A chunk
    cut by `finish_reason: "length"` in `extract`, `edits` or `schema` is split in two
    and retried once. Mode `grep` stops before this step.
 6. **Check** the answer against the lines that were in that chunk (see

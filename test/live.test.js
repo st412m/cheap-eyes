@@ -167,6 +167,91 @@ export function maxPriceBody(model, maxPrice) {
   };
 }
 
+function priceSortBody(model, sorted) {
+  const body = maxPriceBody(model, { prompt: 1, completion: 4 });
+  if (sorted) body.provider.sort = 'price';
+  return body;
+}
+
+test('price sort experiment: unsorted body stays unchanged', () => {
+  assert.deepEqual(priceSortBody('vendor/model', false), maxPriceBody('vendor/model', { prompt: 1, completion: 4 }));
+});
+
+test('price sort experiment: identical bodies except provider.sort', () => {
+  const plain = priceSortBody('vendor/model', false);
+  const sorted = priceSortBody('vendor/model', true);
+  assert.deepEqual(sorted.provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 4 } });
+  const { sort, ...provider } = sorted.provider;
+  assert.deepEqual({ ...sorted, provider }, plain);
+});
+
+test('live: provider.sort price comparison', { skip: !LIVE && 'set CHEAP_EYES_LIVE=1 and CHEAP_EYES_OPENROUTER_KEY', timeout: 900_000 }, async () => {
+  const model = await liveModel(tmpDir());
+  let httpStatus = null;
+  const or = new OpenRouter({
+    key: process.env.CHEAP_EYES_OPENROUTER_KEY,
+    fetch: async (...args) => {
+      const res = await fetch(...args);
+      httpStatus = res.status;
+      return res;
+    },
+  });
+  const price = (e, kind) => e.pricing?.[kind] == null ? Infinity : Number(e.pricing[kind]) * 1e6;
+  const endpoints = (await or.zdrEndpoints())
+    .filter((e) => e.model_id === model && price(e, 'prompt') <= 1 && price(e, 'completion') <= 4)
+    .sort((a, b) => price(a, 'prompt') + price(a, 'completion') - price(b, 'prompt') - price(b, 'completion'));
+  console.log(`model: ${model}; ZDR endpoints within $1/$4 cap, ascending prompt + completion price per 1M:`);
+  for (const e of endpoints) {
+    console.log(JSON.stringify({ provider: e.provider_name, endpoint: e.name, tag: e.tag, prompt: price(e, 'prompt'), completion: price(e, 'completion'), status: e.status ?? 'not reported', uptime_last_5m: e.uptime_last_5m ?? 'not reported' }));
+  }
+  assert.ok(endpoints.length, 'at least one ZDR endpoint within the cap');
+  const results = [];
+  for (const sorted of [true, false]) {
+    for (let i = 1; i <= 5; i++) {
+      const start = performance.now();
+      httpStatus = null;
+      let res = null;
+      let error = null;
+      try {
+        res = await or.chat(priceSortBody(model, sorted), { timeoutMs: 60_000 });
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        error = e;
+      }
+      const row = {
+        sorted, request: i, http: httpStatus, error_code: error?.status ?? null,
+        error_type: error?.errorType ?? null, provider: res?.provider ?? null,
+        prompt_tokens: res?.usage?.prompt_tokens ?? null, completion_tokens: res?.usage?.completion_tokens ?? null,
+        cost: res?.usage?.cost ?? null, duration_ms: Math.round(performance.now() - start),
+        ok: !error && Boolean(res?.choices?.length),
+      };
+      results.push(row);
+      console.log(JSON.stringify(row));
+    }
+  }
+  const sorted = results.filter((r) => r.sorted);
+  assert.ok(sorted.every((r) => r.http !== 400 && r.error_code !== 400), 'sort is never refused as a bad request');
+  assert.ok(sorted.filter((r) => r.ok).length >= 4, 'at least four of five sorted requests succeed');
+  const cheapest = endpoints.filter((e) => price(e, 'prompt') + price(e, 'completion') === price(endpoints[0], 'prompt') + price(endpoints[0], 'completion'));
+  for (const r of sorted.filter((r) => r.ok)) {
+    const routed = endpoints.filter((e) => e.provider_name === r.provider);
+    assert.ok(routed.length, 'response provider is in the printed ZDR endpoint list');
+    const atCheapest = cheapest.some((e) => e.provider_name === r.provider);
+    const unavailable = cheapest.every((e) => typeof e.status === 'number' && e.status !== 0);
+    assert.ok(atCheapest || unavailable, 'sorted request uses a cheapest provider, or every cheapest endpoint has a nonzero status; unreported capacity is inconclusive');
+  }
+  const mean = (sorted) => {
+    const rows = results.filter((r) => r.sorted === sorted && r.ok);
+    assert.ok(rows.length, 'both groups have successful requests');
+    assert.ok(rows.every((r) => typeof r.cost === 'number' && Number.isFinite(r.cost) && r.cost >= 0), 'usage.cost is reported for every success');
+    return rows.reduce((sum, r) => sum + r.cost, 0) / rows.length;
+  };
+  const sortedMean = mean(true);
+  const plainMean = mean(false);
+  console.log(`mean usage.cost: sort=price ${sortedMean}; no sort ${plainMean}`);
+  assert.ok(sortedMean <= plainMean, 'mean cost with sort is not above mean cost without sort');
+});
+
 // A successful call does not show that max_price is read: an unknown field may be
 // dropped silently. Only a refusal of the impossible cap shows it is honoured, and only
 // in a form whose generous request succeeded (so the refusal is not a schema error).

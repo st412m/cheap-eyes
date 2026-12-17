@@ -78,7 +78,7 @@ test('dry_run stores the exact request bodies; the only network call is the ZDR 
   assert.deepEqual(stored, r.bodies);
   const body = stored[0];
   assert.equal(body.model, 'vendor/model-a');
-  assert.deepEqual(body.provider, { zdr: true, data_collection: 'deny' });
+  assert.deepEqual(body.provider, { zdr: true, data_collection: 'deny', sort: 'price' });
   assert.equal(body.max_completion_tokens, 2048, 'capped at the ZDR max_completion_tokens of vendor/model-a');
   assert.equal(body.max_tokens, undefined);
   assert.deepEqual(body.plugins, [{ id: 'context-compression', enabled: false }]);

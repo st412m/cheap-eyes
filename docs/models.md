@@ -95,6 +95,11 @@ in $1 / out $4 when it is not set. With a cap in force:
 - the budget reservation uses the highest ZDR price of the id, but not more than the
   cap.
 
+Every request asks OpenRouter to try the cheapest eligible ZDR endpoint first
+(`provider.sort: "price"`), with or without a price cap. It can be slower than other
+endpoints, and most calls for a model may go to one provider. The cheapest endpoint
+can serve a quantized version of the model.
+
 `cheap-eyes set max_price_usd_per_mtok 0.5 2` sets both halves; `.in` and `.out` change
 one half of an existing cap. Without a cap, named models run on any ZDR endpoint at its
 price: see [without a price cap](configuration.md#without-a-price-cap).

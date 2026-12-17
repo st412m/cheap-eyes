@@ -43,9 +43,75 @@ export function isSecretKey(key) {
   return segs.includes('key') && segs.some((s) => KEY_QUALIFIERS.has(s));
 }
 
+const COUNTER_SEGMENTS = new Set(('count counts counter budget limit quota usage used left remaining total sum max min avg mean size length len window ratio rate price cost delta ttl expires expiry timeout lifetime input output prompt completion').split(' '));
+const KV_HEAD = new RegExp(String.raw`(?<![${KEY_CHARS}])(["']?)([${KEY_CHARS}]{1,${MAX_KEY}})\1([ \t]*[:=][ \t]*)`, 'g');
+const KV_VALUE = /(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"',;{}#][^\s,;{}]*(?:[ \t]+[^\s,;{}#][^\s,;{}]*)*))/y;
+const KV_QUOTED = /"((?:[^"\\]|\\.)*)"|'([^']*)'/y;
+const NUMBER = String.raw`[+-]?[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?(?:[eE][+-]?[0-9]+(?:_[0-9]+)*)?`;
+const COUNTER_NUMBER = new RegExp(String.raw`(?:"${NUMBER}"|'${NUMBER}'|${NUMBER}(?=$|[\s,;{}#]))`, 'y');
+
+function isCounterKey(key) {
+  const segs = keySegments(key);
+  return segs.includes('token') && segs.some((s) => COUNTER_SEGMENTS.has(s)) &&
+    !isSecretKey(segs.filter((s) => s !== 'token').join('_'));
+}
+
+function maskKeyValues(line, re, counts, kinds = new Map()) {
+  const parts = [];
+  let copied = 0;
+  let head;
+  re.lastIndex = 0;
+  while ((head = re.exec(line))) {
+    const key = head[2];
+    let kind = kinds.get(key);
+    if (kind === undefined) {
+      kind = !isSecretKey(key) ? 0 : isCounterKey(key) ? 2 : 1;
+      kinds.set(key, kind);
+    }
+    const start = re.lastIndex;
+    if (kind === 0) {
+      KV_QUOTED.lastIndex = start;
+      const quoted = KV_QUOTED.exec(line);
+      if (quoted) {
+        const end = KV_QUOTED.lastIndex;
+        const inside = quoted[1] ?? quoted[2];
+        if (/[:=]/.test(inside)) {
+          const masked = maskKeyValues(inside, new RegExp(re.source, re.flags), counts, kinds);
+          if (masked !== inside) {
+            parts.push(line.slice(copied, start + 1), masked);
+            copied = end - 1;
+          }
+        }
+        re.lastIndex = end;
+      }
+      continue;
+    }
+    if (kind === 2) {
+      COUNTER_NUMBER.lastIndex = start;
+      if (COUNTER_NUMBER.test(line)) {
+        re.lastIndex = COUNTER_NUMBER.lastIndex;
+        continue;
+      }
+    }
+    KV_VALUE.lastIndex = start;
+    const value = KV_VALUE.exec(line);
+    if (!value) continue;
+    re.lastIndex = KV_VALUE.lastIndex;
+    const raw = value[1] ?? value[2] ?? value[3];
+    if (KV_SKIP_VALUE.test(raw.trim()) || IS_MASK.test(raw.trim())) continue;
+    const wrap = value[1] !== undefined ? '"' : value[2] !== undefined ? "'" : '';
+    parts.push(line.slice(copied, start), wrap + '[token]' + wrap);
+    copied = re.lastIndex;
+    counts.kv_secret = (counts.kv_secret ?? 0) + 1;
+  }
+  if (!parts.length) return line;
+  parts.push(line.slice(copied));
+  return parts.join('');
+}
+
 // ---- single-line rules ----
 
-// [name, regex, replacer]. Order matters: specific token shapes first, generic shapes last.
+// [name, regex, replacer, wholeLine]. Specific token shapes precede generic shapes.
 const RULES = [
   [
     'auth_header',
@@ -65,9 +131,9 @@ const RULES = [
   ['jwt', /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, () => '[token]'],
   ['sk_key', /\bsk-[A-Za-z0-9_-]{16,}/g, () => '[key]'],
   ['github_token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, () => '[token]'],
+  ['aws_key_id', /(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, () => '[token]'],
+  ['slack_token', /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g, () => '[token]'],
   ['telegram_bot_token', /(?<![A-Za-z0-9_-])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g, () => '[token]'],
-  // Any `key: value` / `key=value` whose key starts on a boundary and is at most 64
-  // chars; the replacer decides by the key's segments.
   [
     'kv_secret',
     new RegExp(
@@ -78,11 +144,16 @@ const RULES = [
     (m, q, key, sep, dq, sq, bare) => {
       if (!isSecretKey(key)) return m;
       const value = dq ?? sq ?? bare ?? '';
+      if (isCounterKey(key)) {
+        COUNTER_NUMBER.lastIndex = 0;
+        if (COUNTER_NUMBER.test(value)) return m;
+      }
       if (KV_SKIP_VALUE.test(value.trim()) || IS_MASK.test(value.trim())) return m;
       const wrap = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
       return `${q}${key}${q}${sep}${wrap}[token]${wrap}`;
     },
   ],
+  ['kv_secret', KV_HEAD, maskKeyValues, true],
   ['uuid', /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, () => '[uuid]'],
   // 43-char base64/base64url (WireGuard, Reality keys), optional `=`; needs upper,
   // lower and digit. A 43-char path without dots may be masked too: that is the
@@ -190,7 +261,11 @@ export function compileExtra(patterns = []) {
 
 function maskLine(line, rules, counts) {
   let out = line;
-  for (const [name, re, fn] of rules) {
+  for (const [name, re, fn, wholeLine] of rules) {
+    if (wholeLine) {
+      out = fn(out, re, counts);
+      continue;
+    }
     re.lastIndex = 0;
     out = out.replace(re, (...args) => {
       const r = fn(...args);

@@ -186,7 +186,7 @@ test('resolution: the first usable id is used; the body carries provider.zdr, da
   const b = call.body;
   assert.equal(b.model, 'v/a');
   // setup() sets max_price_usd_per_mtok { in: 1, out: 2 }: the request carries it.
-  assert.deepEqual(b.provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 2 } });
+  assert.deepEqual(b.provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 2 } });
   assert.deepEqual(b.plugins, [{ id: 'context-compression', enabled: false }]);
   assert.equal(b.max_completion_tokens, 2048, 'default 4096 capped by the ZDR max_completion_tokens');
   assert.equal(b.max_tokens, undefined);
@@ -473,12 +473,24 @@ test('buildRequestBody: provider.max_price is the cap in USD per 1M tokens, set 
   const base = { modelId: 'v/a', system: 's', user: 'u', maxTokens: 10 };
   const hostile = { temperature: 0, provider: { zdr: false, max_price: { prompt: 999, completion: 999 } } };
   const capped = buildRequestBody({ ...base, params: hostile, maxPrice: maxPriceOf(CAP) });
-  assert.deepEqual(capped.provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 2 } });
+  assert.deepEqual(capped.provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 2 } });
   assert.equal(capped.temperature, 0);
   const plain = buildRequestBody({ ...base, params: { temperature: 0 } });
-  assert.deepEqual(plain.provider, { zdr: true, data_collection: 'deny' });
+  assert.deepEqual(plain.provider, { zdr: true, data_collection: 'deny', sort: 'price' });
   assert.equal(maxPriceOf(undefined), null);
   assert.deepEqual(worstCaseCost(pricingFor(summarizeZdr(CAP_ZDR).get('v/mixed'), CAP), 1e6, 1e6), 3);
+});
+
+test('buildRequestBody: hostile params.provider.sort cannot override price routing', () => {
+  const params = { temperature: 0, provider: { sort: 'latency', zdr: false, data_collection: 'allow' } };
+  for (const maxPrice of [null, maxPriceOf(CAP)]) {
+    const body = buildRequestBody({ modelId: 'v/a', params, system: 's', user: 'u', maxTokens: 10, maxPrice });
+    assert.deepEqual(body.provider, {
+      zdr: true, data_collection: 'deny', sort: 'price',
+      ...(maxPrice ? { max_price: { prompt: 1, completion: 2 } } : {}),
+    });
+  }
+  assert.equal(params.provider.sort, 'latency');
 });
 
 function capSetup(withCap) {
@@ -503,8 +515,8 @@ async function reservedFor(withCap) {
 test('a capped job: the request carries max_price, the reservation and the cost estimate use min(highest, cap)', async () => {
   const capped = await reservedFor(true);
   const plain = await reservedFor(false);
-  assert.deepEqual(capped.body.provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 2 } });
-  assert.deepEqual(plain.body.provider, { zdr: true, data_collection: 'deny' });
+  assert.deepEqual(capped.body.provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 2 } });
+  assert.deepEqual(plain.body.provider, { zdr: true, data_collection: 'deny', sort: 'price' });
   assert.equal(capped.body.max_completion_tokens, plain.body.max_completion_tokens);
   // Highest 5 / 10 against a cap of 1 / 2: both prices are five times lower.
   assert.ok(Math.abs(capped.amounts[0] * 5 - plain.amounts[0]) < 1e-12, `${capped.amounts[0]} vs ${plain.amounts[0]}`);
@@ -528,7 +540,7 @@ test('dry_run bodies carry max_price exactly as a real call would', async () => 
   const f = write(path.join(s.root, 'a.md'), 'alpha\n');
   const mock = mockFetch(() => assert.fail('no chat call'), { zdr: CAP_ZDR });
   const r = await eyesRun({ task: 't', mode: 'extract', files: [f], dry_run: true }, s.ctx, deps(s, mock));
-  assert.deepEqual(r.bodies[0].provider, { zdr: true, data_collection: 'deny', max_price: { prompt: 1, completion: 2 } });
+  assert.deepEqual(r.bodies[0].provider, { zdr: true, data_collection: 'deny', sort: 'price', max_price: { prompt: 1, completion: 2 } });
 });
 
 test('budget ledger: a reservation is settled to the real cost', async () => {
