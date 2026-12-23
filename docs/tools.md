@@ -61,6 +61,14 @@ file's line numbers: a quote or ref to a folded line (L4 above) is checked again
 run's first line, the text the model saw. Mask counts cover only the lines sent. A
 large repetitive log that is over `max_job_bytes` may fit with `collapse`.
 
+### Extract chunks
+
+`extract` reads large inputs in smaller pieces to help the model find matching
+lines throughout the input. Each call sees one piece, so it can miss a connection
+between two distant parts of a file. The default target is 180,000 rendered UTF-8
+bytes per piece. See [extract chunk size](configuration.md#extract-chunk-size)
+to change it. The model's context can require smaller pieces.
+
 ### Cost estimate and confirm
 
 Before any model call the server estimates the job on its primary model:
@@ -69,20 +77,23 @@ Before any model call the server estimates the job on its primary model:
   same estimate that sizes the chunks; conservative for Cyrillic);
 - **low**: the input tokens at the cheapest ZDR prompt price of the model (within the
   price cap), no output;
-- **expected**: per chunk, the input at the mean prompt price and
-  `max_completion_tokens` at the mean completion price of the model's ZDR endpoints
-  within the price cap, plus their mean per-request price. It assumes the model writes
-  up to its output limit, so a short answer costs less;
+- **expected**: the input, estimated output and each request at the mean ZDR prices
+  within the price cap. For `extract`, the estimate assumes an answer of about 6% of
+  the kept text, with a small-input floor up to 2,000 tokens. A task asking for most
+  lines can cost up to **high**. Other modes use the full output allowance per chunk.
+  See [how the estimate is calculated](models.md#the-cost-estimate).
 - **high**: per chunk, the input at the highest ZDR prompt price plus
   `max_completion_tokens` at the highest completion price, plus the per-request price;
-  with a price cap, every price is at most the cap. This is what the daily budget
-  reserves, so the real cost stays under it unless a chunk is re-split or a fallback
-  model answers.
+  within the configured input and output price caps. This bounds the planned
+  primary calls at the estimated input size. The daily budget reserves the
+  corresponding upper bound for each actual call, including retries, re-splits
+  and fallbacks.
 
 `dry_run` shows it in the header — `est. cost low $0.0012 / expected $0.0210 / high
 $0.0480 on vendor/model; 2 chunks, ~14000 input tokens, 41000 kept bytes` — and in
 `check.json` under `estimate` (`kept_bytes`, `input_tokens`, `chunks`, `model`, `low`,
-`expected`, `high`, `max_completion_tokens`, `confirm_over_usd`, `method`). Before the
+`expected`, `high`, `max_completion_tokens`, `confirm_over_usd`, `method`, and
+`expected_completion_tokens` for `extract` when prices are available). Before the
 models are picked only the upper end within the built-in cap is known (`est. cost up to
 …`).
 
@@ -100,7 +111,7 @@ estimate stands in for it and the header says the real run *may* need `confirm`;
 real run compares the expected cost of the model it picks.
 
 The agent can show you the estimate and repeat the call with `confirm: true`. A lower
-`max_tokens` lowers both the expected and the upper end. `confirm` does not lift
+`max_tokens` can lower the estimate when it limits the output allowance. `confirm` does not lift
 `daily_budget_usd`: a confirmed job is still refused when its reservation (the upper
 end) does not fit the day's budget. Mode `grep` costs nothing and never needs it.
 

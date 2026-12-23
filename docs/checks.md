@@ -29,6 +29,19 @@ The answer is input lines quoted verbatim, one per line. Each line is `ok` (equa
 the masked source line), `ok~` (equal after collapsing whitespace, NBSP included,
 and ignoring soft hyphens U+00AD), `partial` (a prefix ending in `…`) or `bad`.
 
+The merged result removes quotes of blank source lines and duplicate verified
+quotes from overlapping chunks. A blank quote of a nonblank line is still `bad`.
+The header counts chunks with no match. When every chunk finishes with only
+`NOT IN INPUT` or quotes of blank source lines, the result is one `NOT IN INPUT`.
+A failed or cut chunk does not count as a chunk with no match.
+
+An identical bad answer line appears once per chunk, with the number of copies
+removed in its check item (`repeats`). The header lists chunks that may have missed
+lines because they repeated themselves. The warning requires at least 20 answer
+lines in the chunk and at least 60% repeats after the first occurrence. Verified
+quotes count toward the warning when repeated within one chunk. Blank quotes of
+blank lines, `NOT IN INPUT` and overlap between chunks are excluded.
+
 Input `logs/app.log` (as the model sees it, after masking):
 
 ```text

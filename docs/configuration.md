@@ -138,6 +138,7 @@ gets the tool list, and every call answers with the error and what to fix.
 | `max_doc_bytes` | 50 MB | Raw size of a document (every format but plain text) before extraction, images included; the decoded attachments of a message together get a separate `max_doc_bytes` of their own. |
 | `extract_timeout_s` | `60` | One extraction; it runs in a worker thread and is stopped after this. |
 | `max_job_bytes` | 5 MB | What goes to the model: the kept lines of every file after `grep`, `time` and `#L` ranges, rendered. |
+| `max_extract_chunk_bytes` | `180000` | Target UTF-8 bytes per `extract` chunk, including line numbers, file headers, document markers and overlap. The model context can require smaller chunks. A long line gets its own chunk if it fits the context budget. |
 | `max_files` | `200` | Cap on files per job. |
 | `concurrency` | `3` | Chunks in flight at once. |
 | `timeout_s` | `180` | Per model call. |
@@ -208,6 +209,16 @@ value of it in your settings file now limits only text extracted from documents 
 UTF-16 text and pages); plain text files follow `max_scan_bytes`. `check-config` and
 `eyes_stats` say so in a `note:` line while the value is set. To keep plain text
 files at your old size, set `max_scan_bytes` to the same number.
+
+### Extract chunk size
+
+`extract` sends large inputs in smaller pieces so a model is less likely to miss
+matching lines. Each call sees one piece. A task that depends on a connection
+between distant lines can miss it when those lines land in different chunks.
+Set `max_extract_chunk_bytes` in the settings file or the Home Assistant app, or
+run `cheap-eyes set max_extract_chunk_bytes 360000` to raise it. To try the change
+without calling a model, use `eyes_run` with `dry_run: true`.
+The fixed model-selection probe uses the standard target regardless of this setting.
 
 ### Charset of plain text
 

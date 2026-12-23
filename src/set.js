@@ -26,6 +26,7 @@ const NUMBERS = new Set([
   'url_timeout_s',
   'max_url_bytes',
   'max_job_bytes',
+  'max_extract_chunk_bytes',
   'max_files',
   'concurrency',
   'timeout_s',

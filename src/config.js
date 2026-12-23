@@ -148,6 +148,7 @@ function makeSchema(platform) {
       url_timeout_s: posInt.default(30),
       max_url_bytes: posInt.default(10 * MB),
       max_job_bytes: posInt.default(5 * MB),
+      max_extract_chunk_bytes: posInt.default(DEFAULT_EXTRACT_CHUNK_BYTES),
       max_files: posInt.default(200),
       concurrency: posInt.default(3),
       timeout_s: posInt.default(180),
@@ -189,6 +190,7 @@ function makeSchema(platform) {
 }
 
 export const DEFAULT_CHARSET_FALLBACK = 'windows-1251';
+export const DEFAULT_EXTRACT_CHUNK_BYTES = 180000;
 
 export function charsetOff(v) {
   return v === undefined || v === null || v.trim() === '' || v.trim().toLowerCase() === 'off';

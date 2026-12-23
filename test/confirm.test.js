@@ -88,11 +88,28 @@ test('estimate: the expected cost adds the mean per-request price per chunk', as
     { ...ZDR[0], pricing: { ...ZDR[0].pricing, request: '0.002' } },
     { ...ZDR[1], pricing: { ...ZDR[1].pricing, request: '0' } },
   ]);
-  const plan = planJob(input, { alias: 'p', label: 'p', ids: ['v/pricey'], params: {} }, { zdr, config: s.ctx.config, requested: 1000 });
+  const plan = planJob(input, { alias: 'p', label: 'p', ids: ['v/pricey'], params: {} }, { zdr, config: s.ctx.config, requested: 4000 });
   const e = estimateJob(input, plan, { cap: null });
   const tokens = plan.chunks.reduce((n, c) => n + c.promptTokens, 0);
-  assert.ok(Math.abs(e.expected - ((tokens * 6 + plan.chunks.length * 1000 * 18) / 1e6 + plan.chunks.length * 0.001)) < 1e-12);
-  assert.ok(Math.abs(e.high - ((tokens * 10 + plan.chunks.length * 1000 * 30) / 1e6 + plan.chunks.length * 0.002)) < 1e-12);
+  assert.ok(Math.abs(e.expected - ((tokens * 6 + 2000 * 18) / 1e6 + plan.chunks.length * 0.001)) < 1e-12);
+  assert.ok(Math.abs(e.high - ((tokens * 10 + plan.chunks.length * 4000 * 30) / 1e6 + plan.chunks.length * 0.002)) < 1e-12);
+});
+
+test('extract expected output has a small-input floor, a ceiling and no per-chunk charge for imagined output', () => {
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} vs ${b}`);
+  const primary = { id: 'v/a', maxTokens: 16000, facts: { prices: [{ in: 1, out: 4 }] }, pricing: { priceIn: 1, priceOut: 4 } };
+  const estimate = (jobBytes, count, maxTokens = 16000, mode = 'extract') => estimateJob(
+    { mode, jobBytes }, { primary: { ...primary, maxTokens }, chunks: Array.from({ length: count }, () => ({ promptTokens: 1000 / count })) },
+  );
+  near(estimate(1200, 1).expected, (1000 + 400 * 4) / 1e6);
+  near(estimate(1200, 1, 200).expected, (1000 + 200 * 4) / 1e6);
+  near(estimate(60_000, 2).expected, (1000 + 2000 * 4) / 1e6);
+  const one = estimate(887_000, 1, 32_000);
+  const five = estimate(887_000, 5, 32_000);
+  near(one.expected, (1000 + 17_740 * 4) / 1e6);
+  near(one.expected, five.expected);
+  near(five.high, (1000 + 160_000 * 4) / 1e6);
+  near(estimate(1200, 2, 200, 'draft').expected, (1000 + 400 * 4) / 1e6);
 });
 
 test('confirm_over_usd is compared with the expected cost: a job whose upper estimate alone is over it runs', async () => {
@@ -107,12 +124,12 @@ test('confirm_over_usd is compared with the expected cost: a job whose upper est
 });
 
 test('confirm_over_usd: a job over it is refused before any model call, with the estimate and the retry', async () => {
-  const s = setup();
-  // Default max_tokens 16000 at $30 per 1M: $0.48 per chunk, over the default $0.25.
+  const s = setup({ confirm_over_usd: 0.05 });
   await assert.rejects(eyesRun({ task: 'find', mode: 'extract', files: [s.file] }, s.ctx, s.deps), (e) => {
     assert.equal(e.name, 'InputError');
     assert.equal(e.reason, 'confirm needed');
-    assert.match(e.message, /^confirm needed: est\. cost low \$0\.\d{4} \/ expected \$0\.\d{4} \/ high \$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; the expected cost is over confirm_over_usd \$0\.2500\. To run it, call eyes_run again with the same arguments plus "confirm": true; to make it cheaper, narrow the input with grep, time, a #L range or collapse: true$/);
+    assert.match(e.message, /^confirm needed: est\. cost .* on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; .*6%.*up to high/);
+    assert.match(e.message, /the expected cost is over confirm_over_usd \$0\.0500\. To run it, call eyes_run again with the same arguments plus "confirm": true/);
     return true;
   });
   assert.equal(chats(s.calls), 0);
@@ -147,16 +164,17 @@ test('confirm: true does not lift daily_budget_usd: the budget refusal still app
 });
 
 test('dry_run: the estimate in the header and check.json; it says when the real run needs confirm', async () => {
-  const s = setup();
+  const s = setup({ confirm_over_usd: 0.05 });
   const r = await eyesRun({ task: 'find', mode: 'extract', files: [s.file], dry_run: true }, s.ctx, s.deps);
   const line = r.header.split('\n').find((l) => l.startsWith('est. cost'));
-  assert.match(line, /^est\. cost low \$0\.\d{4} \/ expected \$0\.\d{4} \/ high \$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; expected cost over confirm_over_usd \$0\.2500: the real run needs "confirm": true$/);
+  assert.match(line, /^est\. cost low \$0\.\d{4} \/ expected \$0\.\d{4} \/ high \$0\.\d{4} on v\/pricey; 1 chunk, ~\d+ input tokens, \d+ kept bytes; .*6%.*up to high; expected cost over confirm_over_usd \$0\.0500: the real run needs "confirm": true$/);
   const check = await readCheck(s.ctx.resultsDir, r.id);
   assert.equal(check.estimate.model, 'v/pricey');
   assert.equal(check.estimate.chunks, 1);
   assert.equal(check.estimate.input_tokens, r.job.chunks[0].promptTokens);
   assert.equal(check.estimate.kept_bytes, r.job.jobBytes);
-  assert.equal(check.estimate.confirm_over_usd, 0.25);
+  assert.equal(check.estimate.expected_completion_tokens, 2000);
+  assert.equal(check.estimate.confirm_over_usd, 0.05);
   assert.ok(check.estimate.low < check.estimate.expected && check.estimate.expected < check.estimate.high);
   assert.match(check.estimate.method, /UTF-8 bytes \/ 3/);
   assert.match(check.estimate.method, /compared with expected/);

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { parseConfig } from '../src/config.js';
 import { clearCatalogCache } from '../src/openrouter.js';
-import { eyesRun } from '../src/run.js';
+import { chunkInput, eyesRun, planJob } from '../src/run.js';
+import { summarizeZdr } from '../src/models.js';
 import { RESULT_ID_RE } from '../src/tools.js';
 import { tmpDir } from './helpers.js';
 
@@ -130,6 +131,53 @@ test('dry_run: context comes from the ZDR list, capped by max_context', async ()
   const g = write(path.join(capped.roots[0], 'a.md'), 'x\n');
   const r2 = await eyesRun({ task: 't', mode: 'extract', files: [g], dry_run: true }, capped.ctx);
   assert.match(r2.header, /context 9000 from the ZDR list, max_context 9000/);
+});
+
+test('extract chunk limit counts rendered UTF-8 bytes at the boundary and leaves other modes alone', () => {
+  const kept = [{ name: 'a', items: [{ kind: 'line', n: 1, text: 'L1| é' }, { kind: 'line', n: 2, text: 'L2| é' }] }];
+  const input = { mode: 'extract', kept, system: '', task: '', multi: false };
+  const chunk = (mode, maxExtractChunkBytes) => chunkInput({ ...input, mode }, 32_000, null, maxExtractChunkBytes).chunks;
+  assert.equal(Buffer.byteLength(chunk('extract', 13)[0].text), 13);
+  assert.deepEqual(chunk('extract', 12).map((c) => c.text), ['L1| é', 'L2| é']);
+  for (const mode of ['draft', 'edits', 'schema']) assert.equal(chunk(mode, 12).length, 1);
+});
+
+test('extract chunk limit applies to both model plans and to dry runs with or without a model', async () => {
+  for (const [extra, offline] of [[{}, false], [{ models: {}, defaults: {} }, false], [{}, true]]) {
+    zdrFails = offline;
+    clearCatalogCache();
+    const s = setup({ max_extract_chunk_bytes: 97, ...extra });
+    const a = write(path.join(s.roots[0], 'one.txt'), Array.from({ length: 10 }, (_, i) => `row ${i} éééééééé`).join('\n'));
+    const b = write(path.join(s.roots[1], 'two.txt'), 'last row\n');
+    const run = await eyesRun({ mode: 'extract', task: 'find error', files: [a, b], dry_run: true }, s.ctx);
+    assert.ok(run.bodies.length > 1);
+    for (const body of run.bodies) {
+      const [, rendered] = /^=== input ===\n([\s\S]*)\n=== end of input ===/m.exec(body.messages[1].content);
+      assert.ok(Buffer.byteLength(rendered) <= 97, rendered);
+      assert.match(rendered, /^=== file: (one|two)\.txt ===/);
+    }
+    if (!extra.models && !offline) {
+      const choice = { alias: 'fast', label: 'fast', ids: ['vendor/model-a', 'vendor/model-b'], params: {} };
+      const plan = planJob(run.job, choice, { zdr: summarizeZdr(ZDR_FIXTURE), config: s.config, requested: 16000 });
+      assert.equal(plan.fallbacks.length, 1);
+      assert.ok(plan.fallbacks[0].chunks.length > 1);
+      assert.ok(plan.fallbacks[0].chunks.every((c) => Buffer.byteLength(c.text) <= 97));
+    }
+  }
+});
+
+test('default extract chunk limit isolates a long line but still enforces the context budget', () => {
+  const source = ['before', 'é '.repeat(130_000), 'after'];
+  const kept = [{ name: 'a', items: source.map((s, i) => ({ kind: 'line', n: i + 1, text: `L${i + 1}| ${s}` })) }];
+  const input = { mode: 'extract', kept, system: '', task: '', multi: false };
+  const { chunks } = chunkInput(input, 1_000_000);
+  assert.equal(chunks.length, 3);
+  assert.match(chunks[1].text, /^L1\| before\nL2\| /);
+  assert.doesNotMatch(chunks[1].text, /L3\|/);
+  assert.equal(chunks[2].text, 'L3| after');
+  assert.throws(() => chunkInput(input, 200_000), /a single line does not fit one chunk: a:L2/);
+  const normal = { ...input, kept: [{ name: 'a', items: [1, 2, 3].map((n) => ({ kind: 'line', n, text: `L${n}| ` + 'é'.repeat(45_000) })) }] };
+  assert.equal(chunkInput(normal, 1_000_000).chunks.length, 3);
 });
 
 test('a live run without a key is refused; dry_run takes neither async nor export_to', async () => {

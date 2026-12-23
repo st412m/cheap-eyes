@@ -77,6 +77,46 @@ test('extract job: overlap duplicates dropped by (file, line); result text rebui
 
 // ---- draft ----
 
+test('extract job merges no-match chunks, drops verified blanks and keeps a bad blank quote', () => {
+  const sources = new Map([source('a.md', 4, (n) => ['hit', '  ', 'other', ''][n - 1])]);
+  const chunks = Array(4).fill({ lines: { 'a.md': [[1, 4]] } });
+  const check = (texts) => checkJob({ mode: 'extract', chunks: chunks.slice(0, texts.length), outs: texts, sources, singleName: 'a.md', spanText });
+  const result = check([{ text: 'not in input.' }, { text: 'L2|\nL4| ' }, { text: 'L1| hit\nL3|' }, { text: 'NOT IN INPUT' }]);
+  assert.equal(result.text, 'L1| hit\nL3|\n');
+  assert.deepEqual(result.items.map((it) => [it.status, it.result_line]), [['ok', 1], ['bad', 2]]);
+  assert.equal(result.summary.chunks_no_match, 3);
+  assert.equal(result.summary.not_in_input, 0);
+  assert.equal(result.summary.pass_rate, 0.5);
+  const none = check([{ text: 'not in input.' }, { text: 'L4|' }]);
+  assert.equal(none.text, 'NOT IN INPUT\n');
+  assert.deepEqual(none.items.map((it) => [it.status, it.result_line]), [['not_in_input', 1]]);
+  assert.equal(none.summary.chunks_no_match, 2);
+  assert.equal(check([{ text: 'L2|' }]).text, 'NOT IN INPUT\n');
+  assert.equal(check([{ text: 'L3|' }, { text: 'NOT IN INPUT' }]).text, 'L3|\n');
+  const incomplete = check([null, { text: 'NOT IN INPUT', truncated: true }, { text: 'NOT IN INPUT' }]);
+  assert.equal(incomplete.summary.chunks_no_match, 1);
+  assert.equal(incomplete.text, '');
+});
+
+test('extract loops count within each chunk, and keep an identical bad quote once per chunk', () => {
+  const chunks = Array(4).fill(CHUNK);
+  const outs = [
+    { text: Array(200).fill('made up').join('\n') },
+    { text: Array(20).fill('L1| Router notes').join('\n') },
+    { text: 'made up\nmade up\nL1| Router notes\nNOT IN INPUT' },
+    { text: Array(19).fill('L1| Router notes').join('\n') },
+  ];
+  const result = checkJob({ mode: 'extract', chunks, outs, sources: SRC, singleName: 'a.md', spanText });
+  assert.equal(result.text, 'made up\nL1| Router notes\nmade up\n');
+  assert.deepEqual(result.items.map((it) => [it.result_line, it.repeats]), [[1, 199], [2, undefined], [3, 1]]);
+  assert.deepEqual(result.repeatedChunks, [1, 2]);
+  assert.equal(result.summary.pass_rate, 1 / 3);
+  const distinct = Array.from({ length: 8 }, (_, i) => `bad ${i + 1}`);
+  const check = (lines) => checkJob({ mode: 'extract', chunks: [CHUNK], outs: [{ text: lines.join('\n') }], sources: SRC, singleName: 'a.md', spanText });
+  assert.deepEqual(check([...distinct, ...Array(12).fill('bad 1')]).repeatedChunks, [1]);
+  assert.deepEqual(check([...distinct, 'bad 9', ...Array(11).fill('bad 1')]).repeatedChunks, []);
+});
+
 test('parseRefs: single, range, several files, en dash; the rest of the line', () => {
   const r = parseRefs('Uplink is 192.0.2.1 (L2) and more (a.md:L5, b.md:L7–L9) end');
   assert.deepEqual(r.refs.map((x) => [x.name, x.from, x.to]), [

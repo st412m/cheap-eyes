@@ -104,6 +104,25 @@ test('empty output with finish_reason length: a hint in the header and in check.
   assert.ok(!plain.header.includes('empty output'), 'no hint when there is output');
 });
 
+test('merged extract header, result pages, check report and usage describe the same lines', async () => {
+  const s = setup(() => ({ max_extract_chunk_bytes: 14, concurrency: 1 }));
+  const f = write(path.join(s.root, 'a.md'), 'alpha one\nblank row\nfinal row\n');
+  const answers = ['NOT IN INPUT', 'L2| blank row', Array(20).fill('made up').join('\n')];
+  const r = await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mockFetch((_, n) => chatOk(answers[n - 1]))));
+  assert.match(r.header, /chunks with no match: 1/);
+  assert.match(r.header, /chunks repeated themselves: 3; lines may be missing/);
+  assert.match(r.header, /result lines: 2/);
+  assert.equal(r.text, 'L2| blank row\nmade up\n');
+  const report = await eyesResult({ id: r.id, check: true }, s.ctx);
+  assert.match(report, /"repeats":19/);
+  assert.match(report, /"result_line":2/);
+  const page = await eyesResult({ id: r.id, offset: 2, limit: 1 }, s.ctx);
+  assert.match(page, /made up/);
+  assert.doesNotMatch(page, /NOT IN INPUT/);
+  const rec = JSON.parse(fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8'));
+  assert.equal(rec.check.pass_rate, 0.5);
+});
+
 test('async: the id comes back at once; eyes_result shows running, then the result', async () => {
   const s = setup(noExtra);
   const f = write(path.join(s.root, 'a.md'), 'alpha\n');

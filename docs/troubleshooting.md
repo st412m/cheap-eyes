@@ -373,6 +373,7 @@ Each size refusal names the limit it hit; nothing is ever truncated. See
 | `document over max_doc_bytes (raw size, images included)` | The raw size of a PDF, Word file, presentation and the like (default 50 MB). | Raise `max_doc_bytes`, or save the text part as a smaller file. |
 | `text extracted from the document over max_file_bytes` | The text extracted from a document (default 2 MB); images do not count. | Raise `max_file_bytes`, or split the document. |
 | `file over max_file_bytes` | UTF-16 text, which is read whole (default 2 MB). | Raise `max_file_bytes`, or save the file as UTF-8 (then `max_scan_bytes` applies). |
+| `a single line does not fit one chunk` | A line exceeds the model's chunk budget, including any required file header and document markers in `extract`. | Choose a model with a larger context and prompt limit, raise `max_context` if you capped it, or reformat the input so the line can be split. A line above `max_extract_chunk_bytes` already gets its own chunk if it fits the context budget. |
 
 A glob skips such files and lists them in the header with the same reason. After an
 upgrade from 0.3, a `max_file_bytes` you set no longer limits plain text files:

@@ -181,6 +181,42 @@ const RUN_SH = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 
 const JQ = /\njq '\n([\s\S]*?)\n' "\$\{OPTIONS\}" > "\$\{CONFIG\}"/.exec(RUN_SH)?.[1];
 const HAS_JQ = spawnSync('jq', ['--version']).status === 0;
 
+test('max_extract_chunk_bytes is a positive byte limit with a default, set and check-config', () => {
+  assert.equal(parseConfig({}).max_extract_chunk_bytes, 180000);
+  assert.throws(() => parseConfig({ max_extract_chunk_bytes: 0 }), /max_extract_chunk_bytes/);
+  assert.throws(() => parseConfig({ max_extract_chunk_bytes: 1.5 }), /max_extract_chunk_bytes/);
+  const d = tmpDir();
+  const file = writeJson(path.join(d, 'cfg.json'), { read_roots: [d] });
+  const env = isolatedEnv(path.join(d, 'home'), { CHEAP_EYES_CONFIG: file, CHEAP_EYES_STATE_DIR: path.join(d, 'state') });
+  const cli = (...args) => spawnSync(process.execPath, [...CLI_ARGS, ...args], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, cwd: d, encoding: 'utf8' });
+  assert.ok(SETTABLE.includes('max_extract_chunk_bytes'));
+  const set = cli('set', 'max_extract_chunk_bytes', '123456');
+  assert.equal(set.status, 0, set.stderr);
+  const loaded = loadConfig({ env, cwd: d, homedir: path.join(d, 'home') });
+  assert.equal(loaded.config.max_extract_chunk_bytes, 123456);
+  assert.equal(loaded.sources.max_extract_chunk_bytes, 'file');
+  assert.match(cli('check-config').stdout, /123456 B \(max_extract_chunk_bytes\)/);
+});
+
+test('Home Assistant app: optional extract chunk limit and matching default', () => {
+  const yaml = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'config.yaml'), 'utf8');
+  assert.match(yaml, /\n {2}max_extract_chunk_bytes: 180000\n/);
+  assert.match(yaml, /\n {2}max_extract_chunk_bytes: int\(1,\)\?\n/);
+  const tr = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'translations', 'en.yaml'), 'utf8');
+  assert.match(tr, /\n {2}max_extract_chunk_bytes:\n {4}name: /);
+});
+
+test('Home Assistant app: absent and null extract chunk limits use the server default', { skip: !HAS_JQ && 'jq is not installed' }, () => {
+  const options = { read_roots: ['/share'], models: [], defaults: {}, max_price_usd_per_mtok: {}, daily_budget_usd: 1, results_retention_days: 14, export_retention_days: 0, time_default_tz: 'UTC', url_input: true, log_level: 'info' };
+  for (const [extra, expected] of [[{}, 180000], [{ max_extract_chunk_bytes: null }, 180000], [{ max_extract_chunk_bytes: 5000 }, 5000]]) {
+    const r = spawnSync('jq', [JQ], { input: JSON.stringify({ ...options, ...extra }), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const mapped = JSON.parse(r.stdout);
+    assert.equal(mapped.max_extract_chunk_bytes, extra.max_extract_chunk_bytes ?? undefined);
+    assert.equal(parseConfig(mapped, { platform: 'linux' }).max_extract_chunk_bytes, expected);
+  }
+});
+
 test('Home Assistant app: max_scan_bytes option defaults to the server default', () => {
   assert.ok(JQ, 'the jq program of run.sh');
   const yaml = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'config.yaml'), 'utf8');

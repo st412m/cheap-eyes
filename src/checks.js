@@ -208,7 +208,7 @@ export function checkExtractChunk(output, view, chunkIndex) {
       const e = /(?:…|\.\.\.)\s*$/.exec(said);
       const prefix = e ? collapse(said.slice(0, e.index)) : '';
       if (e && prefix !== '' && collapse(src).startsWith(prefix)) items.push({ ...base, status: 'partial' });
-      else items.push({ ...base, status: 'bad', reason: 'text differs from the source line' });
+      else items.push({ ...base, status: 'bad', reason: 'text differs from the source line', rawKey: raw });
     }
   }
   return items;
@@ -519,6 +519,67 @@ function keyOf(file, line) {
   return `${file}\u0000${line}`;
 }
 
+function mergeExtract(outs, views) {
+  const items = [];
+  const seen = new Set();
+  const textLines = [];
+  const repeatedChunks = [];
+  let chunksNoMatch = 0;
+  const add = ({ raw, rawKey, ...it }) => {
+    textLines.push(raw ?? it.text);
+    items.push(lean({ ...it, result_line: textLines.length }));
+  };
+  outs.forEach((o, i) => {
+    if (!o) return;
+    const view = views[i];
+    const good = new Set();
+    const bad = new Map();
+    let lines = 0;
+    let repeats = 0;
+    let noMatch = false;
+    for (const it of checkExtractChunk(o.text, view, i + 1)) {
+      if (it.status === 'not_in_input' || (OK_STATUSES.has(it.status) && collapse(view.text(it.file, it.line)) === '')) {
+        noMatch = true;
+        continue;
+      }
+      lines++;
+      if (it.status === 'bad') {
+        const key = it.rawKey ?? it.raw;
+        const previous = bad.get(key);
+        if (previous) {
+          previous.repeats = (previous.repeats ?? 0) + 1;
+          repeats++;
+        } else {
+          add(it);
+          bad.set(key, items.at(-1));
+        }
+      } else {
+        const key = keyOf(it.file, it.line);
+        if (good.has(key)) {
+          repeats++;
+          continue;
+        }
+        good.add(key);
+        if (!seen.has(key)) add(it);
+        seen.add(key);
+      }
+    }
+    if (lines >= 20 && repeats * 5 >= lines * 3) repeatedChunks.push(i + 1);
+    if (noMatch && lines === 0 && !o.truncated && (!o.finish_reason || o.finish_reason === 'stop')) chunksNoMatch++;
+  });
+  if (chunksNoMatch > 0 && chunksNoMatch === views.length) add({ status: 'not_in_input', text: 'NOT IN INPUT' });
+  const c = count(items, ['ok', 'ok~', 'partial', 'bad', 'not_in_input']);
+  const valid = c.ok + c['ok~'];
+  const quoted = valid + c.partial + c.bad;
+  return {
+    mode: 'extract',
+    summary: { ...c, refs_ok: valid + c.partial, refs_bad: c.bad, pass_rate: quoted ? valid / quoted : null, chunks_no_match: chunksNoMatch },
+    items,
+    repeatedChunks,
+    text: textLines.length ? textLines.join('\n') + '\n' : '',
+  };
+}
+
 /**
  * Check every chunk's answer and assemble the result text. Overlap duplicates are
  * dropped by (file, line) for extract and edits: a later chunk's line or edit on a
@@ -527,31 +588,7 @@ function keyOf(file, line) {
  */
 export function checkJob({ mode, chunks, outs, sources, pages, places, folds, singleName, spanText }) {
   const views = chunks.map((c) => chunkView(c, sources, singleName, pages, places, folds));
-  if (mode === 'extract') {
-    const items = [];
-    const seen = new Set();
-    const textLines = [];
-    outs.forEach((o, i) => {
-      if (!o) return;
-      for (const it of checkExtractChunk(o.text, views[i], i + 1)) {
-        if (it.file && it.line && it.status !== 'bad') {
-          const k = keyOf(it.file, it.line);
-          if (seen.has(k)) continue;
-          seen.add(k);
-        }
-        textLines.push(it.raw ?? it.text);
-        items.push(lean({ ...it, result_line: textLines.length, raw: undefined }));
-      }
-    });
-    const c = count(items, ['ok', 'ok~', 'partial', 'bad', 'not_in_input']);
-    const quoted = c.ok + c['ok~'] + c.partial + c.bad;
-    return {
-      mode,
-      summary: { ...c, refs_ok: c.ok + c['ok~'] + c.partial, refs_bad: c.bad, pass_rate: quoted ? (c.ok + c['ok~']) / quoted : null },
-      items,
-      text: textLines.length ? textLines.join('\n') + '\n' : '',
-    };
-  }
+  if (mode === 'extract') return mergeExtract(outs, views);
   if (mode === 'draft') {
     const items = [];
     const parts = [];
@@ -652,7 +689,8 @@ export function describeItem(it) {
       ? `${it.file ?? ''}:L${it.line}${at ? ` (${at})` : ''}`
       : `line ${it.result_line ?? it.out_line ?? '?'}${placesText(it)}`);
   const why = it.reason ?? (it.issues ?? []).join('; ');
-  return clipText(`${where} [${it.status ?? 'bad'}] ${why}`, 180);
+  const repeats = it.repeats ? ` (${it.repeats} repeats)` : '';
+  return clipText(`${where} [${it.status ?? 'bad'}] ${why}`, 180 - repeats.length) + repeats;
 }
 
 export function summaryLine(check) {

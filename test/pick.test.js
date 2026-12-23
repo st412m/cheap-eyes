@@ -266,6 +266,15 @@ test('first job picks: probes in order until two pass, pins both, runs on the fi
   assert.match(stats, /spent today \$0\.0004/);
 });
 
+test('model selection makes one complete probe call per candidate with a small extract chunk limit', async () => {
+  const s = setup({ max_extract_chunk_bytes: 100 });
+  const mock = mockFetch();
+  await eyesRun(job(s), s.ctx, deps(s, mock));
+  const probes = mock.probes();
+  assert.deepEqual(probes.map((c) => c.body.model), ['p/bad', 'p/two', 'p/three']);
+  assert.ok(probes.every((c) => c.body.messages[1].content.includes(`L60| ${PROBE_LINES.at(-1)}`)));
+});
+
 test('second job uses the pin: header names it with its date; no probe', async () => {
   const s = setup();
   const mock = mockFetch();

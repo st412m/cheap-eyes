@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pageRanges } from 'doclines';
 import { budgetAction, noKeyText, rootsAction } from './actions.js';
 import { BudgetError, ledgerFor } from './budget.js';
+import { DEFAULT_EXTRACT_CHUNK_BYTES } from './config.js';
 import { InputError } from './errors.js';
 import { expandFiles } from './input/files.js';
 import { compileCheck, GrepStream } from './input/grep.js';
@@ -250,7 +251,7 @@ export async function prepareInput(args, { config, platform = process.platform, 
 
 // 5b. chunks for a given context and, when the endpoints set one, max prompt size.
 // Throws InputError when the context is too small.
-export function chunkInput(input, contextTokens, maxPrompt = null) {
+export function chunkInput(input, contextTokens, maxPrompt = null, maxExtractChunkBytes = DEFAULT_EXTRACT_CHUNK_BYTES) {
   const fixed = estimateTokens(input.system) + estimateTokens(userMessage('', input.task));
   const share = Math.floor(contextTokens * CONTEXT_SHARE);
   const limit = maxPrompt ? Math.min(share, maxPrompt) : share;
@@ -259,12 +260,13 @@ export function chunkInput(input, contextTokens, maxPrompt = null) {
     const what = maxPrompt && maxPrompt < share ? `max_prompt_tokens ${maxPrompt}` : `40% of ${contextTokens} tokens`;
     throw new InputError(`context too small: ${what} leaves ~${budget} for input after the prompt and task`);
   }
-  const chunks = chunkBlocks(input.kept, { budget, multi: input.multi }).map((c) => ({
+  const maxBytes = input.mode === 'extract' ? maxExtractChunkBytes : undefined;
+  const chunks = chunkBlocks(input.kept, { budget, multi: input.multi, maxBytes }).map((c) => ({
     ...c,
     user: userMessage(c.text, input.task),
   }));
   for (const c of chunks) c.promptTokens = estimateTokens(input.system) + estimateTokens(c.user);
-  return { chunks, budget };
+  return { chunks, budget, maxBytes };
 }
 
 /**
@@ -280,13 +282,13 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
   for (const s of screened.filter((x) => x.ok)) {
     let chunked;
     try {
-      chunked = chunkInput(input, s.context, s.facts.maxPrompt);
+      chunked = chunkInput(input, s.context, s.facts.maxPrompt, config.max_extract_chunk_bytes);
     } catch (e) {
       if (!(e instanceof InputError)) throw e;
       extra.push(`${s.id}: context too small (${s.context} tokens: ${e.message})`);
       continue;
     }
-    const promptMax = Math.max(...chunked.chunks.map((c) => c.promptTokens));
+    const promptMax = chunked.chunks.reduce((max, chunk) => Math.max(max, chunk.promptTokens), 0);
     const maxTokens = capMaxTokens(requested, s.facts, s.context, promptMax);
     if (maxTokens < 1) {
       extra.push(`${s.id}: context too small (${s.context} tokens, prompt ~${promptMax})`);
@@ -296,7 +298,7 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
   }
   if (usable.length === 0) throw noUsableModel(choice.label, screened, extra, hint);
   const [primary, ...fallbacks] = usable;
-  return { primary, fallbacks, chunks: primary.chunks, budget: primary.budget };
+  return { primary, fallbacks, chunks: primary.chunks, budget: primary.budget, maxBytes: primary.maxBytes };
 }
 
 // ---- cost estimate ----
@@ -306,8 +308,8 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
  * tokens: UTF-8 bytes / 3 of the system prompt, the task and each chunk
  * (estimateTokens). Prices: the model's ZDR endpoints within the price cap.
  * low: the input at the cheapest prompt price, no output.
- * expected: per chunk, the input at the mean prompt price and max_completion_tokens at
- * the mean completion price, plus the mean per-request price.
+ * expected: mean input, completion and request prices. Extract estimates completion
+ * from the kept bytes before chunking; other modes use max_completion_tokens.
  * high: what the daily budget reserves for every chunk: the input at the highest prompt
  * price and max_completion_tokens at the highest completion price (both within the
  * cap), plus the per-request price. Re-split chunks and fallback models are not in it.
@@ -330,13 +332,22 @@ export function estimateJob(input, plan, { cap = null, maxTokens } = {}) {
   const meanOut = mean((x) => x.out);
   const meanReq = mean((x) => x.req ?? 0);
   const low = (tokens * lowIn) / 1e6;
-  const expected = plan.chunks.reduce((s, c) => s + (c.promptTokens * meanIn + p.maxTokens * meanOut) / 1e6 + meanReq, 0);
+  const completionLimit = plan.chunks.length * p.maxTokens;
+  const extract = input.mode === 'extract';
+  const expectedOutput = extract
+    ? Math.min(completionLimit, Math.max(Math.ceil(input.jobBytes / 50), Math.min(Math.ceil(input.jobBytes / 3), 2000)))
+    : completionLimit;
+  const expected = (tokens * meanIn + expectedOutput * meanOut) / 1e6 + plan.chunks.length * meanReq;
   const high = plan.chunks.reduce((s, c) => s + worstCaseCost(p.pricing, c.promptTokens, p.maxTokens), 0);
-  return { ...base, model: p.id, low, expected, high, max_completion_tokens: p.maxTokens, ...(cap ? { within_cap: true } : {}) };
+  return {
+    ...base, model: p.id, low, expected, high, max_completion_tokens: p.maxTokens,
+    ...(extract ? { expected_completion_tokens: expectedOutput } : {}),
+    ...(cap ? { within_cap: true } : {}),
+  };
 }
 
 export const ESTIMATE_METHOD =
-  'input tokens = UTF-8 bytes / 3 of system prompt, task and chunk; prices of the ZDR endpoints within the price cap; low = input at the cheapest prompt price, no output; expected = input at the mean prompt price plus max_completion_tokens at the mean completion price per chunk, plus the mean per-request price; high = input at the highest prompt price plus max_completion_tokens at the highest completion price per chunk, plus the per-request price; confirm_over_usd is compared with expected (with high when expected is unknown)';
+  'input tokens = UTF-8 bytes / 3 of system prompt, task and chunk; prices of the ZDR endpoints within the price cap; low = input at the cheapest prompt price, no output; expected = mean prompt, completion and per-request prices. For extract, output is 6% of the kept tokens before chunking, with a floor of the smaller of the kept tokens and 2000, capped at max_completion_tokens times chunks. Other modes use max_completion_tokens per chunk. High uses the highest prices and the full output allowance for the primary plan; confirm_over_usd is compared with expected (with high when expected is unknown)';
 
 export function usd(v) {
   if (v === null || v === undefined) return '?';
@@ -350,7 +361,8 @@ export function estimateText(e) {
   if (e.high === null) return `est. cost: unknown (no prices for the model); ${what}`;
   const on = e.model ? ` on ${e.model}` : ' (no model picked yet; within the price cap)';
   if (e.low === null || e.expected === null || e.expected === undefined) return `est. cost up to ${usd(e.high)}${on}; ${what}`;
-  return `est. cost low ${usd(e.low)} / expected ${usd(e.expected)} / high ${usd(e.high)}${on}; ${what}`;
+  const extract = e.expected_completion_tokens === undefined ? '' : '; expected assumes output of about 6% of kept text (small-input floor up to 2000 tokens); asking for most lines can cost up to high';
+  return `est. cost low ${usd(e.low)} / expected ${usd(e.expected)} / high ${usd(e.high)}${on}; ${what}${extract}`;
 }
 
 // The figure compared with confirm_over_usd: the expected cost, or the upper estimate
@@ -577,7 +589,8 @@ function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, 
   lines.push(`mode: ${input.mode}`);
   lines.push(`files: ${input.files.length}, lines sent: ${input.files.reduce((s, f) => s + f.lines_sent, 0)}, input bytes: ${input.jobBytes}`);
   const est = plan.chunks.reduce((s, c) => s + c.promptTokens, 0);
-  lines.push(`chunks: ${plan.chunks.length}, input budget ~${plan.budget} tokens each (${contextNote}), est. prompt ~${est} tokens`);
+  const bytes = plan.maxBytes === undefined ? '' : `, extract target ${plan.maxBytes} B each`;
+  lines.push(`chunks: ${plan.chunks.length}, input budget ~${plan.budget} tokens each (${contextNote})${bytes}, est. prompt ~${est} tokens`);
   lines.push(`max_completion_tokens: ${maxTokens} per chunk`);
   const over = overConfirm(estimate, confirmOver);
   // Without an expected cost the real run is compared once the model is known.
@@ -629,6 +642,8 @@ function runHeader(id, { input, choice, rec, outs, checks, text, status, error, 
   if (checks) {
     const schema = checks.mode === 'schema';
     lines.push(schema ? schemaSummaryLine(checks.summary) : summaryLine(checks));
+    if (checks.summary.chunks_no_match) lines.push(`chunks with no match: ${checks.summary.chunks_no_match}`);
+    if (checks.repeatedChunks?.length) lines.push(`chunks repeated themselves: ${checks.repeatedChunks.join(', ')}; lines may be missing`);
     const bad = schema ? checks.items.filter((it) => SCHEMA_PROBLEMS.has(it.status)) : badItems(checks);
     for (const it of bad.slice(0, 10)) lines.push(`  ${describeItem(it)}`);
     if (bad.length > 10) lines.push(`  … +${bad.length - 10} more (eyes_result check: true)`);
@@ -902,7 +917,16 @@ export async function runProbe(id, ctx, deps) {
   await fsp.mkdir(dir, { recursive: true });
   const file = path.join(dir, PROBE_FILE);
   await fsp.writeFile(file, PROBE_TEXT);
-  const config = { ...autoConfig(ctx.config), read_roots: [dir], write_roots: [], export_dir: undefined, models: {}, defaults: {}, allow_raw_model_ids: true };
+  const config = {
+    ...autoConfig(ctx.config),
+    read_roots: [dir],
+    write_roots: [],
+    export_dir: undefined,
+    models: {},
+    defaults: {},
+    allow_raw_model_ids: true,
+    max_extract_chunk_bytes: DEFAULT_EXTRACT_CHUNK_BYTES,
+  };
   const probeCtx = { ...ctx, config };
   const args = { mode: 'extract', task: PROBE_TASK, files: [file], max_tokens: PROBE_MAX_TOKENS };
   const choice = { alias: null, label: id, ids: [id], params: { reasoning: { effort: 'none' } } };
@@ -1118,7 +1142,7 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
   let contextNote;
   if (!given) {
     const context = config.max_context ?? UNPICKED_CONTEXT;
-    plan = chunkInput(input, context);
+    plan = chunkInput(input, context, null, config.max_extract_chunk_bytes);
     modelId = null;
     maxTokens = requested;
     contextNote = `${config.max_context ? `max_context ${context}` : `${context} tokens`}; no model picked yet`;
@@ -1131,7 +1155,7 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
     if (config.max_context === undefined) {
       throw new InputError(`dry_run needs a context size: the ZDR list is unavailable (${zdrError}) and max_context is not set in the config`);
     }
-    plan = chunkInput(input, config.max_context);
+    plan = chunkInput(input, config.max_context, null, config.max_extract_chunk_bytes);
     modelId = choice.ids[0];
     maxTokens = requested;
     contextNote = `max_context ${config.max_context}; ZDR list unavailable, id not checked`;

@@ -53,6 +53,7 @@ jq '
   + (if (.export_dir | nonempty) then {write_roots: [.export_dir], export_dir: .export_dir} else {} end)
   + (if (.url_contact | nonempty) then {url_contact: .url_contact} else {} end)
   + (if .max_scan_bytes != null then {max_scan_bytes: .max_scan_bytes} else {} end)
+  + (if .max_extract_chunk_bytes != null then {max_extract_chunk_bytes: .max_extract_chunk_bytes} else {} end)
   + (if (.text_charset_fallback | nonempty) | not then {text_charset_fallback: "off"}
      elif (.text_charset_fallback | ascii_downcase) == "windows-1251" then {}
      else {text_charset_fallback: .text_charset_fallback} end)

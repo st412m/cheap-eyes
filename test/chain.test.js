@@ -115,6 +115,25 @@ test('chunking: a break on a marker repeats the chain once, without the marker t
   }
 });
 
+test('extract byte limit carries document chains and overlaps within each rendered chunk', () => {
+  const { items, expected } = longMessage();
+  const chunks = chunkBlocks([{ name: 'mail.eml', items }], { budget: 2000, multi: true, maxBytes: 240 });
+  assert.ok(chunks.length > 10);
+  const lines = new Set();
+  let overlap = false;
+  for (const c of chunks) {
+    assert.ok(Buffer.byteLength(c.text) <= 240, c.text);
+    assert.match(c.text, /^=== file: mail\.eml ===/);
+    assert.deepEqual(lead(c.text), expected[firstLine(c.text) - 1], c.text);
+    for (const [, ref] of c.text.matchAll(/^L(\d+)\|/gm)) {
+      overlap ||= lines.has(ref);
+      lines.add(ref);
+    }
+  }
+  assert.equal(lines.size, 67);
+  assert.equal(overlap, true);
+});
+
 test('re-split: the second half opens with the chain of its first line', () => {
   const { items, expected } = longMessage();
   const [chunk] = chunkBlocks([{ name: 'mail.eml', items }], { budget: 100000, multi: false });

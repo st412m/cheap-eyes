@@ -28,8 +28,13 @@ For every `eyes_run` call:
    switchable per call — in the file lines *and* in the task (see
    [secret masking](security.md#secret-masking)). Grep runs on the masked text.
 4. **Number and chunk.** Lines go out as `L123| text` (`name:L123| text` for several
-   files). Large inputs are split into chunks that fit the model's live context, with a
-   small overlap; lines and file headers are never split.
+   files). The chunk budget uses 40% of the model's context or the provider's
+   prompt limit, whichever is smaller, and accounts for the system prompt and task.
+   `extract` also applies `max_extract_chunk_bytes` to the rendered UTF-8 text,
+   including line numbers, file headers, document markers and overlap. A line
+   that exceeds the byte target has its own chunk if it fits the context budget.
+   A chunk starts with up to five lines from the preceding input in that file,
+   space permitting. Lines and file headers stay whole.
 5. **Call** `POST https://openrouter.ai/api/v1/chat/completions` with Zero Data
    Retention required (`provider: {zdr: true, data_collection: "deny", sort: "price"}`)
    and prompt compression off. The cheapest eligible endpoint is tried first, with or

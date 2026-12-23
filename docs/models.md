@@ -148,6 +148,26 @@ The pass rate shows invented quotes, not missed ones. To compare models on recal
 precision against expected answers, run [`cheap-eyes bench`](bench.md) on a suite of
 your own documents.
 
+## The cost estimate
+
+The estimate prices all input planned for the primary model, including repeated
+prompts, headers and overlap. Its `expected` figure uses the mean prices of the
+eligible ZDR endpoints and includes their mean request fee for each chunk.
+
+For `extract`, expected output is about 6% of the text kept after filters and
+before chunking. The server estimates tokens at one per three UTF-8 bytes and
+uses at least the smaller of the kept token count and 2,000 tokens. It caps the
+result at the number of chunks times the per-chunk completion limit. Splitting
+the same text adds input and request costs without multiplying the estimated
+output by the number of chunks. For other modes, `expected` uses the full
+completion limit per chunk.
+
+`confirm_over_usd` compares with `expected`. If your task asks for most of the
+lines, it can cost up to `high`, which prices the full completion limit and
+planned input at the highest eligible prices. Retries, fallback calls and
+re-splits may add to the plan. The daily budget reserves separately for each
+attempt using its input estimate, full output limit and highest eligible prices.
+
 ## Spending
 
 With cheap models a job costs fractions of a cent.

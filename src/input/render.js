@@ -112,7 +112,8 @@ function toRanges(nums) {
  * chain of the chunk's first line and the last `overlap` lines. Returns
  * [{ text, tokens, lines: { name: [[a, b], …] }, span, entries }].
  */
-export function chunkBlocks(blocks, { budget, multi, overlap = OVERLAP_LINES }) {
+export function chunkBlocks(blocks, { budget, multi, overlap = OVERLAP_LINES, maxBytes }) {
+  if (maxBytes !== undefined) return chunkByBytes(blocks, { budget, multi, overlap, maxBytes });
   const chunks = [];
   let cur = null;
   const tok = (it) => (it ? estimateTokens(it.text + '\n') : 0);
@@ -226,6 +227,100 @@ export function chunkBlocks(blocks, { budget, multi, overlap = OVERLAP_LINES }) 
       } else {
         if (item.kind === 'marker') marks.push({ item, before: emitted.length });
         if (!(item.kind === 'marker' && repeated?.has(item.ref))) push(item, name);
+      }
+    }
+  }
+  close();
+  return chunks;
+}
+
+// Keep markers and folded ranges with their numbered line.
+function* lineGroups(name, items) {
+  let marker = null;
+  for (let i = 0; i < items.length;) {
+    const start = i;
+    const previousMarker = marker;
+    while (i < items.length && items[i].kind !== 'line') {
+      if (items[i].kind === 'marker') marker = { ...items[i], name };
+      i++;
+    }
+    if (i === items.length) break;
+    const line = items[i++];
+    if (items[i]?.kind === 'repeat') i++;
+    if (i === items.length - 1 && items[i].kind === 'gap') i++;
+    yield { line, entries: items.slice(start, i).map((it) => ({ ...it, name })), previousMarker };
+  }
+}
+
+function openWith(groups, name) {
+  const [first, ...rest] = groups;
+  const leading = first.entries.filter((it) => it.kind === 'marker');
+  let entries = first.entries;
+  if (first.line.chain?.some((m) => !leading.some((it) => it.ref === m.ref))) {
+    const chain = first.line.chain.map(({ text, ref }) => ({ kind: 'marker', name, text, ref }));
+    const refs = new Set(chain.map((m) => m.ref));
+    entries = [...chain, ...entries.filter((it) => it.kind !== 'marker' || !refs.has(it.ref))];
+  } else if (!first.line.chain && !leading.length && first.previousMarker) {
+    entries = [first.previousMarker, ...entries];
+  }
+  return entries.concat(rest.flatMap((group) => group.entries));
+}
+
+function chunkByBytes(blocks, { budget, multi, overlap, maxBytes }) {
+  const chunks = [];
+  let entries = [];
+  let bytes = 0;
+  let tokens = 0;
+  const close = () => {
+    if (entries.length) chunks.push(buildChunk(entries, multi));
+    entries = [];
+    bytes = 0;
+    tokens = 0;
+  };
+  // Measure entries with their separators. The final separator is absent.
+  const measure = (part, header) => {
+    let b = header ? Buffer.byteLength(header) + 1 : 0;
+    let t = header ? Math.ceil(b / 3) : 0;
+    for (const it of part) {
+      const size = Buffer.byteLength(it.text) + 1;
+      b += size;
+      t += Math.ceil(size / 3);
+    }
+    return { bytes: b, tokens: t };
+  };
+  for (const { name, items } of blocks) {
+    const header = multi ? fileHeader(name) : null;
+    const recent = [];
+    for (const group of lineGroups(name, items)) {
+      const part = entries.length ? group.entries : openWith([group], name);
+      const size = measure(part, entries.at(-1)?.name === name ? null : header);
+      if (tokens + size.tokens <= budget && bytes + size.bytes <= maxBytes + 1) {
+        entries.push(...part);
+        bytes += size.bytes;
+        tokens += size.tokens;
+      } else {
+        close();
+        entries = openWith([group], name);
+        const alone = measure(entries, header);
+        if (alone.tokens > budget) {
+          const cost = estimateTokens(group.line.text + '\n');
+          throw new InputError(`a single line does not fit one chunk: ${name}:L${group.line.n} (~${Math.max(cost, alone.tokens)} tokens > budget ~${budget})`);
+        }
+        const oversized = alone.bytes > maxBytes + 1;
+        ({ bytes, tokens } = alone);
+        for (let k = recent.length; k > 0; k--) {
+          const carried = openWith([...recent.slice(-k), group], name);
+          const total = measure(carried, header);
+          if (total.tokens > budget || (!oversized && total.bytes > maxBytes + 1)) continue;
+          entries = carried;
+          ({ bytes, tokens } = total);
+          break;
+        }
+        if (oversized) close();
+      }
+      if (overlap > 0) {
+        recent.push(group);
+        if (recent.length > overlap) recent.shift();
       }
     }
   }

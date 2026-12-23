@@ -45,6 +45,7 @@ options:
   https_proxy: ""
   url_input: true
   max_scan_bytes: 1073741824
+  max_extract_chunk_bytes: 180000
   text_charset_fallback: windows-1251
   log_level: info
 schema:
@@ -75,6 +76,7 @@ schema:
   https_proxy: str?
   url_input: bool
   max_scan_bytes: int(1,)?
+  max_extract_chunk_bytes: int(1,)?
   # Empty: off.
   text_charset_fallback: str?
   url_contact: str?
