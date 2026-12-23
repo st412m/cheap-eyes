@@ -71,3 +71,17 @@ of `README.md` and `docs/installation.md` carry one version, that
 three tools of `src/tools.js`, the entry point of `package.json`, no `HTTPS_PROXY`, and
 a 512×512 `icon.png`. `tools/pack-mcpb.mjs` builds the Claude Desktop extension from an
 `npm pack` tarball.
+
+Run `node tools/check-upstream.mjs` from the checkout after installing its
+dependencies. The image workflow runs it after release consistency and before
+building the image. The check looks up the latest release in the image's Node
+major and checks that Docker Hub has the matching tag. It audits both the
+committed and freshly resolved npm trees without optional dependencies. It
+reports changes in the fresh tree and compares newer direct dependencies with
+their pinned or locked versions.
+
+The script asks the local MCP handler which revisions it supports and compares
+the answer with the latest published spec revision. The local request runs
+in-process. The upstream lookups and npm audit need network access. Set
+`GITHUB_TOKEN` to authenticate the GitHub lookup when needed. Errors fail the
+check, while version and lockfile warnings are printed for review.

@@ -1,6 +1,6 @@
 # Home Assistant add-on image. Supervisor builds it from this folder; nothing is
 # copied from the repository root: the server comes from npm, pinned below.
-FROM ghcr.io/home-assistant/base:3.24-2026.08.0
+FROM ghcr.io/home-assistant/base:3.24-2026.11.1
 
 ARG BUILD_ARCH
 

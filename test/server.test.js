@@ -146,6 +146,33 @@ test('stdio server: three tools, stubs answer isError, id is validated, stdout s
 
 const INIT = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } };
 
+test('eyes_run reads an FB2 file with a DOCTYPE as book text', async () => {
+  const s = setup();
+  const file = path.join(s.root, 'book.fb2');
+  fs.writeFileSync(file, [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE FictionBook>',
+    '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">',
+    '<body><section><title><p>Chapter one</p></title>',
+    '<p>The lighthouse was still lit.</p></section></body>',
+    '</FictionBook>',
+  ].join('\n'));
+  const srv = startServer(s.env);
+  try {
+    await srv.request('initialize', INIT);
+    srv.notify('notifications/initialized');
+    const reply = await srv.request('tools/call', {
+      name: 'eyes_run',
+      arguments: { mode: 'grep', files: [file], grep: { pattern: 'lighthouse', context: 0 } },
+    });
+    assert.equal(reply.result.isError, undefined, JSON.stringify(reply));
+    const text = reply.result.content[0].text;
+    assert.match(text, /^L\d+(?: \([^)]+\))?\| The lighthouse was still lit\.$/m);
+  } finally {
+    assert.equal(await srv.stop(), 0);
+  }
+});
+
 async function waitFor(srv, re) {
   for (let i = 0; i < 200 && !re.test(srv.stderr()); i++) await new Promise((r) => setTimeout(r, 50));
   assert.match(srv.stderr(), re);

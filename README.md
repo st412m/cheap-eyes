@@ -69,7 +69,7 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 | Runtime | Node.js ≥ 22.21 (the [local install](#local-install) downloads it when yours is missing or older; Claude Desktop runs the extension on its own Node.js), or Docker, or Home Assistant OS / Supervised |
 | Architecture (Home Assistant app, Docker image) | amd64, aarch64 |
 | Network | outbound HTTPS to `openrouter.ai`, and to the web pages you name in a job |
-| Disk | about 56 MB installed, 33 MB of it `pdfjs-dist` with its CMaps and fonts; the optional `@napi-rs/canvas` adds a native binary of about 37 MB that text extraction does not need (`npm install --omit=optional` skips it; the extension and the images leave it out) |
+| Disk | about 66 MB without optional dependencies, including 38 MB of `pdfjs-dist` with its CMaps and fonts; the optional `@napi-rs/canvas` native package adds about 32–39 MB on Linux and Windows x64. Text extraction works with `npm install --omit=optional`, as used by the extension and the images. |
 
 ## Installation
 

@@ -106,11 +106,11 @@ TOKEN_FILE=/data/token
 TOKEN_SAVED=/data/.token-in-option
 
 # Through the Supervisor API (/addons/self/options needs no extra role),
-# checked by reading the option back: the return code of bashio::addon.option
-# does not carry the API result.
+# confirmed by reading the option back after bashio::app.option.
 save_token_option() {
-    bashio::addon.option 'http_token' "${1}" > /dev/null || true
-    [ "$(bashio::addon.options | jq -r '.http_token // empty')" = "${1}" ]
+    # Flush cached options if the write response is lost.
+    (bashio::app.option 'http_token' "${1}" > /dev/null) || (bashio::cache.flush_all) || true
+    [ "$(bashio::app.options | jq -r '.http_token // empty')" = "${1}" ]
 }
 
 if [ -n "${TOKEN}" ]; then

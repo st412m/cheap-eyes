@@ -160,8 +160,8 @@ so a quote from a web page or a presentation can be checked without file access.
 
 ## Package size
 
-`pdfjs-dist`, which doclines uses for PDF, ships CMaps and standard fonts: about 33 MB
-of the roughly 56 MB an install takes without optional dependencies. It also lists
-`@napi-rs/canvas` as an optional dependency (a native binary of about 37 MB); text
-extraction does not need it and never loads it, and the Home Assistant app installs
-without it (`npm install --omit=optional`).
+`pdfjs-dist`, which doclines uses for PDF, ships CMaps and standard fonts and accounts
+for about 38 MB of the roughly 66 MB an install takes without optional dependencies.
+The optional `@napi-rs/canvas` native package adds about 32–39 MB on Linux and
+Windows x64. Text extraction works with `npm install --omit=optional`, as used
+by the Home Assistant app.
