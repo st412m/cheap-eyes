@@ -74,3 +74,40 @@ for (const [i, unit] of ['user="a ', 'a="b" ', "a='", 'a="x=\'', 'msg="token: " 
     assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
   });
 }
+
+const PASS2_INPUTS = [
+  'curl -u ', 'mysql ', 'sshpass -p ', '--token ', '<password>', '<a b ',
+  '\\', String.raw`\"a\":\"`, String.raw`\\\"password\\\":\\\"`,
+  'Cookie:', '_gitlab_session=', 'пароль a ', 'password=${', 'password=${A:-${B:-', '?sig=', 'AccountKey=',
+  'https://hooks.slack.com/services/', 'https://discord.com/api/v10/webhooks/',
+  'glpat-', 'pypi-', 'npm_', 'hf_model ', 'dckr_pat_', 'dop_v1_', 'sk_live_', 'whsec_',
+  'xapp-', 'xoxc-', 'xoxd-', 'AIza', 'SG.a', 't1.a', 'sntrys_', 'sntryu_',
+  'hvs.', 'hvb.', 'glsa_', 'tskey-auth-', 'AGE-SECRET-KEY-1', 'ATATT3', 'ntn_', 'figd_',
+  'PMAK-', 'shpat_', 'dapi', 'pul-', '.atlasv1.', 'ops_', 'gsk_', 'xai-',
+  '$2b$12$', '$5$rounds=', '$y$', '$apr1$', '$argon2id$v=',
+];
+
+for (const [i, unit] of PASS2_INPUTS.entries()) {
+  test('pass 2 perf: input ' + i + ' under 2 s', (t) => {
+    const bytes = Buffer.byteLength(unit);
+    const input = unit.repeat(Math.floor(N / bytes)) + ' '.repeat(N % bytes);
+    const ms = timed(() => new Masker().maskText(input));
+    t.diagnostic(JSON.stringify(unit) + ': ' + ms.toFixed(2) + ' ms');
+    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
+  });
+}
+
+const PASS2B_INPUTS = [
+  '| password ', '| password \\|', '**password**', '"Cookie":"', '"Set-Cookie": ["',
+  String.raw`\"Cookie\":\"`, '<a name="', '&lt;password&gt;', 'MQTT_PASS=', 'pass: ',
+  'curl -', 'curl -sSu ', 'docker --context docker ', 'redis-cli -a ',
+  'npm_', 'hf_', 'gsk_', 'xai-', 'ntn_', 'AIza', 'SG.a',
+];
+
+for (const [i, unit] of PASS2B_INPUTS.entries()) {
+  test('pass 2b perf: input ' + i + ' under 2 s', (t) => {
+    const ms = timed(() => new Masker().maskText(rep(unit)));
+    t.diagnostic('pass 2b ' + JSON.stringify(unit) + ': ' + ms.toFixed(2) + ' ms');
+    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
+  });
+}

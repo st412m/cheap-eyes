@@ -1,6 +1,9 @@
 // All secrets below are fake, built for the tests. scan-secrets:allow-file
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { scanSource } from '../src/input/scan.js';
+import { LineReader } from '../src/input/stream.js';
 import { isSecretKey, keySegments, Masker } from '../src/mask.js';
 
 // Provider-shaped fakes (sk-, ghp_, github_pat_, JWT, Telegram) are joined at run time,
@@ -339,4 +342,369 @@ test('mask 3b differential: preserves secrets hidden by 0.4.1 on 20000 seeded st
   }
   assert.ok(checked > 10000, 'the corpus exercises old-rule masks');
   assert.equal(losses.length, 0, 'old-rule secret losses: ' + JSON.stringify(losses.slice(0, 5)));
+});
+
+const fake = j('fake', 'value');
+const fakeStorageKey = Buffer.alloc(64, 1).toString('base64');
+const fakeHex = (length) => j('a', 'b').repeat(length / 2);
+const gitlabPrefixes = [
+  'glpat-', 'gloas-', 'gldt-', 'glrt-', 'glrtr-', 'glcbt-', 'gljsrt-', 'glptt-',
+  'glft-', 'glimt-', 'glagent-', 'glwt-', 'glsoat-', 'glffct-', 'glhcat-',
+];
+const tokenShapes = [
+  ...gitlabPrefixes.map((prefix) => [prefix, j(prefix, 'a'.repeat(24))]),
+  ['PyPI', j('pypi-', 'AgEIcHlwaS5vcmc', 'a_'.repeat(40))],
+  ['npm', j('npm_', 'a'.repeat(36))],
+  ['Hugging Face', j('hf_', 'a'.repeat(34))],
+  ['Docker PAT', j('dckr_pat_', 'a_'.repeat(14))],
+  ['Docker OAT', j('dckr_oat_', 'a_'.repeat(14))],
+  ...['dop_v1_', 'doo_v1_', 'dor_v1_'].map((prefix) => [prefix, j(prefix, fakeHex(64))]),
+  ...['sk_live_', 'rk_live_', 'sk_test_', 'rk_test_', 'whsec_'].map((prefix) => [prefix, j(prefix, 'a'.repeat(24))]),
+  ['Slack app', j('xapp-', '1-A123456789-1234567890-', fakeHex(64))],
+  ['Slack client', j('xoxc-', '1234567890-', fakeHex(28))],
+  ['Slack cookie', j('xoxd-', 'a-'.repeat(15), 'a')],
+  ['Google', j('AIza', 'a_'.repeat(17), 'a')],
+  ['SendGrid', j('SG.', 'a_'.repeat(11), '.', 'a_'.repeat(21), 'a')],
+  ['Yandex Cloud', j('t1.', 'a_'.repeat(101), '==.', 'b-'.repeat(43), '==')],
+  ['Sentry organization', j('sntrys_', Buffer.from('{"org":"example","iat":1}').toString('base64'), '_', 'A'.repeat(43))],
+  ['Sentry user', j('sntryu_', fakeHex(64))],
+  ['Vault service', j('hvs.', 'a'.repeat(24))],
+  ['Vault batch', j('hvb.', 'a_'.repeat(40))],
+  ['Grafana', j('glsa_', 'a'.repeat(32), '_', fakeHex(8))],
+  ['Tailscale', j('tskey-', 'auth-', 'a'.repeat(12), '-', 'b'.repeat(32))],
+  ['age', j('AGE-SECRET-KEY-', '1', 'Q'.repeat(58))],
+  ['Atlassian', j('ATATT3', 'a_'.repeat(60))],
+  ['Notion', j('ntn_', 'a'.repeat(46))],
+  ['Figma', j('figd_', 'a-'.repeat(22), 'a')],
+  ['Postman', j('PMAK-', fakeHex(24), '-', fakeHex(34))],
+  ['Shopify', j('shpat_', fakeHex(32))],
+  ['Databricks', j('dapi', fakeHex(32))],
+  ['Databricks workspace suffix', j('dapi', fakeHex(32), '-2')],
+  ['Pulumi', j('pul-', fakeHex(40))],
+  ['Terraform Cloud', j('a'.repeat(14), '.atlasv1.', 'b'.repeat(67))],
+  ['1Password', j('ops_', 'a'.repeat(60))],
+  ['Groq', j('gsk_', 'a'.repeat(48))],
+  ['xAI', j('xai-', 'a'.repeat(80))],
+  ...['2a', '2b', '2y'].map((variant) => ['bcrypt ' + variant, j('$', variant, '$12$', 'a'.repeat(53))]),
+  ['md5crypt', j('$', '1$', 'salt$', 'a'.repeat(22))],
+  ['sha256crypt', j('$', '5$', 'rounds=5000$salt$', 'a'.repeat(43))],
+  ['sha512crypt', j('$', '6$', 'salt$', 'a'.repeat(86))],
+  ['yescrypt', j('$', 'y$', 'j9T$salt$', 'a'.repeat(43))],
+  ['apr1', j('$', 'apr1$', 'salt$', 'a'.repeat(22))],
+  ['Argon2', j('$', 'argon2id$v=19$m=65536,t=3,p=4$', 'a'.repeat(22), '$', 'b'.repeat(43))],
+];
+
+for (const [label, value] of tokenShapes) {
+  test('pass 2 token shape: ' + label, () => {
+    for (const [before, after] of [['', ''], ['found ', ' here'], ['', ', ok'], ['key = ', ''], ['found ', '.']]) {
+      const { out, counts } = mask(before + value + after);
+      assert.equal(out, before + '[token]' + after);
+      assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), 1);
+    }
+  });
+}
+
+const slackHook = 'https://hooks.slack.com/services/';
+const discordHook = 'https://discord.com/api/webhooks/';
+const hookTail = j('a'.repeat(18), '/', 'b'.repeat(68));
+const fakeGitHub = j('ghp_', 'A1'.repeat(18));
+const overlappingProvider = j('pypi-', 'AgEIcHlwaS5vcmc', 'a'.repeat(22), '-', fakeGitHub, '-opaque-tail');
+const escaped = (value, layers) => {
+  for (let i = 0; i < layers; i++) value = JSON.stringify(value).slice(1, -1);
+  return value;
+};
+
+const contextualCases = [
+  ['provider token containing another token shape', `published ${overlappingProvider}, ready`, 'published [token], ready'],
+  ['provider token inside an enclosing secret', `password="prefix ${overlappingProvider}"`, 'password="[token]"'],
+  ['Slack webhook', `${slackHook}${j('T', 'A'.repeat(8), '/B', 'A'.repeat(8), '/', 'a'.repeat(24))}, done`, `${slackHook}[token], done`],
+  ['Discord webhook', `GET ${discordHook}${hookTail.replace(/a/g, '1')}?wait=true`, `GET ${discordHook}[token]?wait=true`],
+  ['legacy Discord versioned webhook', `https://discordapp.com/api/v10/webhooks/${hookTail.replace(/a/g, '1')}`, 'https://discordapp.com/api/v10/webhooks/[token]'],
+  ['Cookie header', `Cookie: sid=${fakeGitHub}; option=${fake}`, 'Cookie: [token]'],
+  ['Set-Cookie header', `Set-Cookie: sid=${fake}; Path=/; HttpOnly`, 'Set-Cookie: [token]'],
+  ['GitLab session cookie pair', `_gitlab_session=${fake}; mode=dev`, '_gitlab_session=[token]; mode=dev'],
+  ['quoted cookie header', `curl -H "cookie: s=${fakeGitHub}; mode=dev" -v`, 'curl -H "cookie: [token]" -v'],
+  ['quoted cookie apostrophe', `curl -H "Cookie: user=O'Neil; s=${fake}" -v`, 'curl -H "Cookie: [token]" -v'],
+  ['quoted cookie escaped quotes', `curl -H "Cookie: name=\\"${fake}\\"; other=egg" -v`, 'curl -H "Cookie: [token]" -v'],
+  ['escaped cookie header', escaped(`"Cookie: sid=${fake}"`, 2), escaped('"Cookie: [token]"', 2)],
+  ['long CLI flags', `cmd --password ${fake} --token "${fake} words" --api-key '${fake}' --verbose`, 'cmd --password [token] --token "[token]" --api-key \'[token]\' --verbose', 3],
+  ['CLI boolean-shaped password', 'cmd --password false', 'cmd --password [token]'],
+  ['curl short user', `curl -s -u user:${fake} https://example.test`, 'curl -s -u user:[token] https://example.test'],
+  ['curl long user', `curl --user "user:${fake} words" https://example.test`, 'curl --user "user:[token]" https://example.test'],
+  ...['mysql', 'mysqldump', 'mariadb'].map((cmd) => [cmd, `${cmd} -u root -p${fake} db`, `${cmd} -u root -p[token] db`]),
+  ['mysql quoted attached password', `mysql -p"${fake} words" db`, 'mysql -p"[token]" db'],
+  ['mysql password that starts with dashes', `mysql -p--${fake} db`, 'mysql -p[token] db'],
+  ['sshpass', `sshpass -p '${fake}' ssh -p 2222 host`, "sshpass -p '[token]' ssh -p 2222 host"],
+  ['password suffixes and keys', `PGPASSWORD=${fake}; dbpasswd=${fake}; passphrase=${fake}; psk=${fake}; presharedkey=${fake}`, 'PGPASSWORD=[token]; dbpasswd=[token]; passphrase=[token]; psk=[token]; presharedkey=[token]', 5],
+  ['WireGuard key', `PresharedKey = ${fake}`, 'PresharedKey = [token]'],
+  ['Russian keys', `ПАРОЛЬ от базы: ${fake}, Секрет = "${fake}", токен: ${fake}`, 'ПАРОЛЬ от базы: [token], Секрет = "[token]", токен: [token]', 3],
+  ['XML element', `<password>${fake}</password>`, '<password>[token]</password>'],
+  ['XML boolean-shaped password', '<password>true</password>', '<password>[token]</password>'],
+  ['XML namespace and attributes', `<ns:password type="a > b"> ${fake} </ns:password>`, '<ns:password type="a > b"> [token] </ns:password>'],
+  ['XML key/value attributes', `<add key="Password" value="${fake}"/>`, '<add key="Password" value="[token]"/>'],
+  ['XML name/value reversed', `<add value='${fake}' name='Password'/>`, "<add value='[token]' name='Password'/>"],
+  ['Azure connection string', `DefaultEndpointsProtocol=https;AccountName=example;AccountKey=${fakeStorageKey};EndpointSuffix=core.windows.net`, 'DefaultEndpointsProtocol=https;AccountName=example;AccountKey=[token];EndpointSuffix=core.windows.net'],
+  ['provider token inside a password', 'password="prefix ' + j('npm_', 'a'.repeat(36)) + '"', 'password="[token]"'],
+  ...['X-Amz-Signature', 'X-Goog-Signature', 'sig', 'signature'].map((name) =>
+    [name, `https://example.test/?${name}=${fakeHex(32)}&view=1`, `https://example.test/?${name}=[token]&view=1`]),
+  ['signature in HTML URL', `https://example.test/?view=1&amp;sig=${fake}`, 'https://example.test/?view=1&amp;sig=[token]'],
+  ['signature in escaped JSON', escaped(`{"url":"https://example.test/?sig=${fake}"}`, 2), escaped('{"url":"https://example.test/?sig=[token]"}', 2)],
+  ['unquoted placeholder default', 'password: ${VAR:-' + fake + '}', 'password: [token]'],
+  ['nested unquoted placeholder default', 'password: ${VAR:-${ALT:-' + fake + '}}', 'password: [token]'],
+  ...[':-', '-', ':=', '=', ':+', '+'].map((op) =>
+    ['placeholder default ' + op, 'password: "${VAR' + op + fake + '}"', 'password: "[token]"']),
+  ['concatenated shell placeholders', 'password: "${A}' + fake + '${B}"', 'password: "[token]"'],
+  ['concatenated bare shell placeholders', 'password: ${A}' + fake + '${B}', 'password: [token]'],
+  ['concatenated template placeholders', 'password: "{{ x }}' + fake + '{{ y }}"', 'password: "[token]"'],
+  ['quoted template literal', `password: "{{ value | default('${fake}') }}"`, 'password: "[token]"'],
+  ['literal next to asterisks', `token: ***${fake}`, 'token: [token]'],
+  ['variable in plain assignment', 'password: $NAME', 'password: [token]'],
+  ['legacy equals CLI file flag', '--token-file=PATH', '--token-file=[token]'],
+  ['legacy file key', 'token_file: PATH', 'token_file: [token]'],
+];
+
+test('pass 2 provider masking preserves an existing mask with the same rule name', () => {
+  const { out, counts } = mask('[provider_token] ' + overlappingProvider);
+  assert.equal(out, '[provider_token] [token]');
+  assert.deepEqual(counts, { provider_token: 1 });
+});
+
+for (const [label, input, expected, count = 1] of contextualCases) {
+  test('pass 2 context: ' + label, () => {
+    const { out, counts } = mask(input);
+    assert.equal(out, expected);
+    assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), count);
+  });
+}
+
+for (const layers of [1, 2]) {
+  test('pass 2 escaped JSON: ' + layers + ' layers', () => {
+    const before = `{"password":"${fake}", "nested":{"api_key":345,"token":null,"token_count":12},"ok":true}`;
+    const after = '{"password":"[token]", "nested":{"api_key":[token],"token":null,"token_count":12},"ok":true}';
+    const { out, counts } = mask(escaped(before, layers));
+    assert.equal(out, escaped(after, layers));
+    assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), 2);
+  });
+}
+
+test('pass 2 preserves placeholders, lookalikes and non-secret options', () => {
+  for (const line of [
+    '--token-file PATH', '--password-file PATH', '--password <value>', '--token $TOKEN',
+    '--password --other-flag', '--max-tokens 4096', '--token-count 12',
+    '<password/>', '<password></password>', '<token_count>12</token_count>',
+    't1.micro', 't1.example.com', 'SG.txt', 'hf_model', 'sk_live_', 'glpat-',
+    'секретарь: Анна', 'токенизатор: bpe', 'паролей: 3',
+    'ssh -p 2222 host', 'docker run -p 80:80', 'mkdir -p dir', 'mysql -P 3306',
+    'docker run -u 1000:1000', 'mysql -p db', 'mysql -p -h host', 'curl --user user',
+    'cookie: opts.cookie', 'Cookie: [token]', 'token: ***', 'password: ${VAR}',
+    'password: "{{ value }}"', 'password: {{ value }}', 'password: "<SECRET>"',
+    'password: !secret name', 'password: null', 'password: [token]', fakeHex(40),
+    'curl --token "${NAME}"', 'curl --token \'!secret name\'',
+    'pgpassword_file: PATH', 'psk_path: PATH', 'AccountKey=<account-key>',
+  ]) {
+    assert.deepEqual(mask(line), { out: line, counts: {} }, line);
+  }
+});
+
+const cookieArray = `{"set-cookie":["sid=${fake}","opts","refresh=${fake}"]}`;
+const maskedCookieArray = '{"set-cookie":["[token]","opts","[token]"]}';
+const pass2bCases = [
+  ['JSON Cookie', `{"Cookie": "session=${fake}; a=b"}`, '{"Cookie": "[token]"}'],
+  ['dictionary Cookie', `{'Cookie': 'sid=${fake}'}`, "{'Cookie': '[token]'}"],
+  ['nested Cookie', `"headers":{"cookie":"sid=${fake}"}`, '"headers":{"cookie":"[token]"}'],
+  ['escaped Cookie', escaped(`{"Cookie":"sid=${fake}"}`, 1), escaped('{"Cookie":"[token]"}', 1)],
+  ['escaped Set-Cookie', escaped(`{"Set-Cookie":"sid=${fake}"}`, 2), escaped('{"Set-Cookie":"[token]"}', 2)],
+  ['cookie array', cookieArray, maskedCookieArray, 2],
+  ['escaped cookie array', escaped(cookieArray, 2), escaped(maskedCookieArray, 2), 2],
+  ['cookie array with a provider token', `{"cookie":["sid=${fakeGitHub}"]}`, '{"cookie":["[token]"]}'],
+  ['bold key', `**password**: ${fake}`, '**password**: [token]'],
+  ['underscored key', `__password__: ${fake}`, '__password__: [token]'],
+  ['italic key', `*password*: ${fake}`, '*password*: [token]'],
+  ['colon inside emphasis', `**password:** ${fake}`, '**password:** [token]'],
+  ['code key and value', '\`password\`: \`' + fake + '\`', '\`password\`: \`[token]\`'],
+  ['code key only', '\`password\`: ' + fake, '\`password\`: [token]'],
+  ['table secret cell', `| password | ${fake} | label |`, '| password | [token] | label |'],
+  ['table header treated as a line', '| password | description |', '| password | [token] |'],
+  ['table escaped pipe', `| **password** | ${fake}\\|more | comment |`, '| **password** | [token] | comment |'],
+  ['table Russian key', `| пароль от базы | ${fake} |`, '| пароль от базы | [token] |'],
+  ['table two fields', `| password | ${fake} | api_key | ${fake} |`, '| password | [token] | api_key | [token] |', 2],
+  ['compound pass', `MQTT_PASS=${fake}; db_pass: '${fake}'; smtpPass = ${fake}`, "MQTT_PASS=[token]; db_pass: '[token]'; smtpPass = [token]", 3],
+  ['pass after status', `first_pass: ok db_pass: ${fake}`, 'first_pass: ok db_pass: [token]'],
+  ['legacy password pass count', 'password_pass_count: 7', 'password_pass_count: [token]'],
+  ['markup property attributes', `<property name="password" value="${fake}"/>`, '<property name="password" value="[token]"/>'],
+  ['markup param reversed', `<param value='${fake}' key='apiKey'>`, "<param value='[token]' key='apiKey'>"],
+  ['markup setting body', `<setting name="apiKey">${fake}</setting>`, '<setting name="apiKey">[token]</setting>'],
+  ['markup entry body', `<entry key="password">${fake}</entry>`, '<entry key="password">[token]</entry>'],
+  ['markup string body', `<string name="db_password">${fake}</string>`, '<string name="db_password">[token]</string>'],
+  ['escaped markup', `&lt;password&gt;${fake}&lt;/password&gt;`, '&lt;password&gt;[token]&lt;/password&gt;'],
+  ['curl attached user', `curl -uuser:${fake} https://example.test`, 'curl -uuser:[token] https://example.test'],
+  ['curl user assignment', `curl --user=user:${fake} https://example.test`, 'curl --user=user:[token] https://example.test'],
+  ['curl attached username beginning with dashes', `curl --user=--user:${fake} https://example.test`, 'curl --user=--user:[token] https://example.test'],
+  ['curl short option cluster', `curl -sSu user:${fake} https://example.test`, 'curl -sSu user:[token] https://example.test'],
+  ['sshpass attached password', `sshpass -p${fake} ssh -p 2222 host`, 'sshpass -p[token] ssh -p 2222 host'],
+  ['docker login', `docker login registry.test -u user -p "${fake}"`, 'docker login registry.test -u user -p "[token]"'],
+  ['command after a comma', `docker login -p ${fake},curl -u user:${fake}`, 'docker login -p [token],curl -u user:[token]', 2],
+  ['docker global option', `docker --context local login registry.test -p ${fake}`, 'docker --context local login registry.test -p [token]'],
+  ['podman login', `podman login -p ${fake} registry.test`, 'podman login -p [token] registry.test'],
+  ['redis-cli auth', `redis-cli -h host -a ${fake}`, 'redis-cli -h host -a [token]'],
+];
+
+for (const [label, input, expected, count = 1] of pass2bCases) {
+  test('pass 2b context: ' + label, () => {
+    const { out, counts } = mask(input);
+    assert.equal(out, expected);
+    assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), count);
+  });
+}
+
+for (const [prefix, length, floor = length] of [
+  ['npm_', 36], ['hf_', 34, 30], ['gsk_', 48, 44],
+  ['xai-', 80, 76], ['ntn_', 46, 42], ['AIza', 35],
+]) {
+  test('pass 2b longer token: ' + prefix, () => {
+    for (const size of new Set([floor, length, length + 1, length + 21])) {
+      const { out, counts } = mask(j(prefix, 'a'.repeat(size)) + ', ready');
+      assert.equal(out, '[token], ready');
+      assert.deepEqual(counts, { provider_token: 1 });
+    }
+  });
+}
+
+test('pass 2b longer SendGrid components', () => {
+  for (const [first, second] of [[22, 43], [23, 43], [22, 44], [27, 55]]) {
+    const { out, counts } = mask(j('SG.', 'a'.repeat(first), '.', 'b'.repeat(second)) + ', ready');
+    assert.equal(out, '[token], ready');
+    assert.deepEqual(counts, { provider_token: 1 });
+  }
+});
+
+test('pass 2b preserves status and unrelated syntax', () => {
+  for (const line of [
+    '{"cookie": "opts"}', '{"set-cookie": ["opts", "[token]"]}',
+    'curl -du user:example', 'curl -ou user:example', 'curl -ooutputu user:example',
+    'docker run --name login -u 1000:1000 -p 80:80', 'podman run -p 80:80',
+    'redis-cli -h host', 'docker login --password-stdin', 'hf_model',
+    'pass: 834', 'pass 12', 'pass: true', 'first_pass: ok', 'pass: 98%',
+    'MQTT_PASS: -12', 'db_pass: "32.2 ms"', 'db_pass: 1m 30s', 'smtpPass: 00:01:07.3',
+    'db_pass: .5', 'db_pass: "200 milliseconds"', 'smtpPass: 1 hour 2 minutes',
+    'FilePass: 0x002f,', 'db_pass: 0b101', 'db_pass: 0o52',
+    'db_pass: skipped', 'bypass: example', 'compass: example', 'pass_rate: example',
+    'passed: example', '<property name="label" value="example"/>',
+    '| `http_token` | empty | configuration reference |',
+  ]) assert.deepEqual(mask(line), { out: line, counts: {} }, line);
+  assert.equal(isSecretKey('MQTT_PASS'), false);
+  assert.equal(isSecretKey('pass'), false);
+});
+
+test('pass 2b bare pass stays readable after the corpus check', () => {
+  const line = 'pass: ' + fake;
+  assert.deepEqual(mask(line), { out: line, counts: {} });
+});
+
+test('pass 2 context and pass 2b YAML agree across maskText, entry and streaming', async (t) => {
+  const blocks = [
+    'dbpassword: |', '  ' + fake, '  ' + fake + ' again',
+    'MQTT_PASS: |', '  ' + fake, '  ' + fake + ' again',
+    'pass: |', '  ordinary body',
+    'end',
+  ];
+  const lines = [
+    ...contextualCases.map(([, input]) => input),
+    ...pass2bCases.map(([, input]) => input),
+    escaped(`{"password":"${fake}"}`, 2),
+    ...blocks,
+  ];
+  const text = lines.join('\n');
+  const whole = mask(text);
+  const bytes = Buffer.from(text);
+  let offset = 0;
+  const source = new LineReader({
+    async open() {},
+    async read() {
+      if (offset === bytes.length) return null;
+      const chunk = bytes.subarray(offset, offset + 37);
+      offset += chunk.length;
+      return chunk;
+    },
+    async close() {},
+  });
+  await source.open();
+  t.after(() => source.close());
+  const streamed = new Masker();
+  const result = await scanSource(source, { name: 'mask.txt', masker: streamed, keepAll: true });
+  assert.equal(result.all.join('\n'), whole.out);
+  assert.deepEqual(streamed.counts, whole.counts);
+  const single = new Masker();
+  for (const line of lines.slice(0, -blocks.length)) assert.equal(single.entry(line).text, mask(line).out);
+  assert.deepEqual(result.all.slice(-blocks.length), [
+    'dbpassword: |', '  [token]', '  [token]',
+    'MQTT_PASS: |', '  [token]', '  [token]',
+    'pass: |', '  ordinary body', 'end',
+  ]);
+  assert.deepEqual(mask(blocks.join('\n')).counts, { kv_secret: 2 });
+});
+
+test('pass 2 differential preserves 0.4.2 masks on 20000 seeded lines', async (t) => {
+  const fixture = readFileSync(new URL('./fixtures/mask-0.4.2.txt', import.meta.url));
+  const { Masker: Baseline } = await import('data:text/javascript;base64,' + fixture.toString('base64'));
+  const old = new Baseline();
+  const current = new Masker();
+  const seed = 0x502042;
+  let state = seed;
+  const next = (n) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return Math.floor((state / 0x100000000) * n);
+  };
+  const choose = (items) => items[next(items.length)];
+  const render = [
+    (x, q) => 'password=' + q + x + q,
+    (x, q) => 'api_key: ' + q + x + q,
+    (x, q) => 'PGPASSWORD=' + q + x + q,
+    (x, q) => 'label=' + q + 'Enter password: ' + q,
+    (x, q) => 'msg=' + q + 'user=bob password=' + x + q,
+    () => 'token_count=12',
+    (x) => j('ghp_', 'A'.repeat(20), x),
+    (x) => j('xoxb-', '111-', x),
+    (x) => j('glpat-', 'a'.repeat(20), x),
+    (x) => 'https://example.test/?sig=' + x,
+    (x, q) => 'command --token ' + q + x + q,
+    (x, q) => 'curl -u ' + q + 'user:' + x + q,
+    (x) => '<password>' + x + '</password>',
+    (x) => escaped(`{"password":"${x}"}`, 1 + next(2)),
+    (x) => 'Cookie: session=' + x,
+    (x) => 'status=ok note=' + x,
+    (x) => `{"Cookie":"sid=${x}"}`,
+    (x) => escaped(`{"Set-Cookie":["sid=${x}"]}`, 2),
+    (x) => `**password:** ${x}`,
+    (x) => `| password | ${x} | label |`,
+    (x, q) => 'db_pass=' + q + x + q,
+    (x) => `<property name="password" value="${x}"/>`,
+    (x) => `&lt;password&gt;${x}&lt;/password&gt;`,
+    (x) => `curl -sSu user:${x}`,
+    (x) => `docker login -p ${x}`,
+    (x) => j('npm_', 'a'.repeat(36), x),
+  ];
+  const losses = [];
+  let checked = 0;
+  for (let i = 0; i < 20000; i++) {
+    const markers = [];
+    const parts = [];
+    for (let k = 0, count = 2 + next(5); k < count; k++) {
+      const marker = j('zzq', String(i), 'm', String(k), 'z');
+      const part = choose(render)(marker, choose(['"', "'", '']));
+      if (part.includes(marker)) markers.push(marker);
+      parts.push(part);
+    }
+    const input = parts.join(choose([', ', ',', '; ', ' ']));
+    const before = old.entry(input).text;
+    const after = current.entry(input).text;
+    for (const marker of markers) {
+      if (before.includes(marker)) continue;
+      checked++;
+      if (after.includes(marker) && losses.length < 10) losses.push({ sample: i, marker, input, before, after });
+    }
+  }
+  t.diagnostic(`seed 0x${seed.toString(16)}, 20000 lines, ${checked} markers hidden by 0.4.2`);
+  assert.ok(checked > 10000);
+  assert.deepEqual(losses, []);
 });

@@ -107,16 +107,34 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
   short hashes survive); mixed-case alphanumerics 28–40 long with a digit →
   `[token]`; `sk-…` keys → `[key]`; GitHub tokens (`ghp_…`, `github_pat_…`), JWTs and
   Telegram bot tokens → `[token]`. AWS access key ids starting with `AKIA` or `ASIA`,
-  and Slack tokens starting with `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-` →
-  `[token]`.
-- **Headers:** the value of an `Authorization` header and `Bearer <value>` →
-  `[token]`.
-- **Key–value secrets** in JSON, YAML, env and INI form: the value is masked when the
-  key contains `password`, `passwd`, `pwd`, `secret` or `token` as a segment, or `key`
-  together with `api`, `access`, `private`, `secret`, `client` or `auth`
-  (`bot_token`, `apiKey` and `api_access_key` are masked; `max_tokens` and
-  `cache_key` are not; `PWD` and `OLDPWD` are exempt). A YAML block value (`|`, `>`)
-  under such a key is masked line by line.
+  and Slack `xox…` and `xapp-` tokens → `[token]`. The same applies to recognized
+  tokens from GitLab, PyPI, npm, Hugging Face, Docker, DigitalOcean, Stripe, Google,
+  SendGrid, Yandex Cloud, Sentry, HashiCorp Vault, Grafana, Tailscale, Atlassian,
+  Notion, Figma, Postman, Shopify, Databricks, Pulumi, Terraform Cloud, 1Password,
+  Groq and xAI. age secret keys and formatted bcrypt, Unix crypt, Apache apr1 and
+  Argon2 password hashes also become `[token]`. The npm, Hugging Face, Google,
+  SendGrid, Notion, Groq and xAI shapes accept longer tails of the same form.
+- **Headers** → `[token]` for authorization values, bearer tokens and the full
+  value of a `Cookie` or `Set-Cookie` header containing a cookie pair. Quoted object
+  keys and each matching item in a header array are also recognized, including
+  in escaped JSON.
+- **Key–value secrets** in JSON, YAML, env and INI form include keys with segments
+  ending in `password` or `passwd`, and segments such as `pwd`, `secret`, `token`,
+  `passphrase`, `psk` or `presharedkey`. A `key` segment alongside `api`, `access`,
+  `private`, `secret`, `client` or `auth` also qualifies. Examples include
+  `PGPASSWORD`, `bot_token` and `apiKey`. `PWD`, `OLDPWD` and `cache_key` stay
+  readable. Russian labels such as `пароль от базы` work before a separator. A
+  YAML block value (`|`, `>`) under a secret key is masked line by line. Compound
+  keys ending in the segment `pass`, such as `MQTT_PASS` and `smtpPass`, are also
+  masked in assignments and YAML blocks. In assignments, ordinary status words,
+  numbers, percentages and durations under these keys stay readable. JSON keys and
+  values escaped once or twice in logs are also recognized.
+- **Markdown** supports emphasized keys and inline-code keys with a separator.
+  In a table, a plain or emphasized secret key masks the next cell, including
+  any escaped pipes inside that cell.
+- **Placeholders** such as `${NAME}`, `{{ value }}` and `***` stay readable as
+  complete values. An expansion with a default or a template with a quoted
+  literal is masked.
 - **Several pairs on one line:** a secret after a non-secret pair is masked too,
   including inside a quoted log message. Quotes around surrounding fields stay in
   place.
@@ -124,13 +142,26 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
   `prompt_token_budget` stay readable when the rest of the key name does not mark a
   secret. Values under `password`, `token`, `otp_token` and `secret_token_count` are
   still masked even when they are numbers.
-- **URLs:** credentials before `@` become `scheme://[token]@host`; VLESS/Reality
-  query values `pbk=` and `sid=` are masked.
+- **URLs** keep the scheme and host when credentials before `@` are masked.
+  Slack and Discord webhook URLs keep the host and fixed path. VLESS/Reality
+  query values `pbk` and `sid` and signed URL query values `X-Amz-Signature`,
+  `X-Goog-Signature`, `sig` and `signature` are masked.
+- **Command lines** mask values after secret flags, curl user credentials in
+  spaced, attached and clustered forms, MySQL-family and sshpass passwords,
+  Docker and Podman login passwords, and Redis CLI authentication values.
+  File options such as `--token-file PATH` stay readable.
+- **Markup and connection strings** mask text in XML elements with a secret tag
+  name. A secret `name` or `key` attribute marks the element text and its `value`
+  attribute for masking. Escaped XML tags and Azure Storage account keys are
+  also recognized.
 - **PEM blocks** → `[key]`.
 - **Your own patterns** from `mask.extra_patterns` → `[token]`.
 
-Masking is pattern-based: it over-masks rather than under-masks, but a secret in an
-unusual shape can pass. Add `mask.extra_patterns` for yours, and audit with `dry_run`.
+Masking is pattern-based. A password in prose without a literal colon or equals
+sign can pass through, including when the separator is written as `%3D` or
+`\u003d`. The same applies to credentials in `.netrc` and values passed to a
+function in a script. Email addresses and phone numbers are outside masking.
+Add custom rules with `mask.extra_patterns` and audit with `dry_run`.
 
 ## Key storage
 
