@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { configErrorAction, envProxySource, maskProxyUrl, nodeRuntime, PROXY_ENV, proxyDescription, proxyFailText, proxyState, rootsAction, setProxyCommand, settingsUi } from './actions.js';
 import { launcherProxyPlan, settingsProxyOf, switchOnInProcess } from './stdio-proxy.js';
-import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
+import { DEFAULT_CHARSET_FALLBACK, DEFAULT_DENY_GLOBS, DEFAULT_ROOT_LABEL, envValue, extractChunkBytesWarning, loadConfig, maxFileBytesNote, resolveReadRoots } from './config.js';
 import { DEFAULT_HOST, validateToken } from './http.js';
 import { liveChecks } from './check-live.js';
 import { BUILTIN_CAP, capText, pinSummary } from './pick.js';
@@ -197,6 +197,8 @@ export async function checkConfig(opts = {}) {
   );
   out.push(`documents:      raw ${c.max_doc_bytes} B (max_doc_bytes), extracted text ${c.max_file_bytes} B (max_file_bytes), extraction timeout ${c.extract_timeout_s} s${note('max_doc_bytes', 'max_file_bytes', 'extract_timeout_s')}`);
   out.push(`extract chunks: ${c.max_extract_chunk_bytes} B (max_extract_chunk_bytes)${note('max_extract_chunk_bytes')}`);
+  const chunkWarning = extractChunkBytesWarning(c.max_extract_chunk_bytes);
+  if (chunkWarning) out.push(chunkWarning);
   out.push(`charset:        fallback ${charsetLine(c, sources)}${note('text_charset_fallback')}`);
   const fileNote = maxFileBytesNote(loaded);
   if (fileNote) out.push(`note:           ${fileNote}`);

@@ -198,6 +198,19 @@ test('max_extract_chunk_bytes is a positive byte limit with a default, set and c
   assert.match(cli('check-config').stdout, /123456 B \(max_extract_chunk_bytes\)/);
 });
 
+test('set, check-config and server startup warn when the extract limit is below 10000 bytes', () => {
+  const root = tmpDir();
+  const file = writeJson(path.join(root, 'config.json'), { read_roots: [root] });
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...isolatedEnv(root, { CHEAP_EYES_CONFIG: file, CHEAP_EYES_STATE_DIR: path.join(root, 'state') }) };
+  const cli = (...args) => spawnSync(process.execPath, [...CLI_ARGS, ...args], { env, cwd: root, encoding: 'utf8' });
+  for (const args of [['set', 'max_extract_chunk_bytes', '180'], ['check-config'], []]) {
+    const out = cli(...args);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout + out.stderr, /warning: max_extract_chunk_bytes.*180.*bytes/i);
+  }
+  assert.doesNotMatch(cli('set', 'max_extract_chunk_bytes', '10000').stdout, /warning: max_extract_chunk_bytes/);
+});
+
 test('Home Assistant app: optional extract chunk limit and matching default', () => {
   const yaml = fs.readFileSync(path.join(import.meta.dirname, '..', 'ha-addon', 'cheap_eyes', 'config.yaml'), 'utf8');
   assert.match(yaml, /\n {2}max_extract_chunk_bytes: 180000\n/);

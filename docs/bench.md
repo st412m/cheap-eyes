@@ -9,7 +9,7 @@ a mode is good enough for a job.
 
 ```text
 cheap-eyes bench [--suite DIR] [--models a,b] [--modes extract,schema] [--repeat N]
-                 [--out FILE] [--max-usd USD]
+                 [--out FILE] [--max-usd USD] [--sort price|none]
 ```
 
 | Flag | Default | Meaning |
@@ -20,6 +20,7 @@ cheap-eyes bench [--suite DIR] [--models a,b] [--modes extract,schema] [--repeat
 | `--repeat` | `1` | Runs of every (case, model) pair. |
 | `--out` | none | Also write the full report as JSON. |
 | `--max-usd` | none | Stop when the next model call could pass this many dollars spent by the bench. |
+| `--sort` | `price` | Try the same suite with price routing or use `none` to omit `provider.sort` from bench requests. |
 
 The built-in suite is in the repository clone only (`test/bench/`); the npm package
 does not ship it. For your own documents, make a folder with a `suite.json` and pass
@@ -125,8 +126,9 @@ Summed over all runs of a model (or provider):
 - **grep exact** = grep cases with the exact match count.
 - cost (from `usage.cost`), tokens in / out, seconds.
 
-The provider is the `provider` field of OpenRouter's response; when a response does
-not carry it, the run counts as `unknown`.
+The Answers table lists the provider for each case, model and repetition. The
+provider comes from OpenRouter's response. A run with several providers lists them
+together. A missing provider is shown as `unknown`.
 
 ## Method
 

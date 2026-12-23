@@ -256,6 +256,24 @@ test('bench: --max-usd stops the run at the next reservation and the report keep
   assert.match(renderMarkdown({ suite: 'x', models: ['fast', 'slow'], repeat: 1, ...report }), /STOPPED: --max-usd[\s\S]*Failed runs:\n- log slow #1: /);
 });
 
+test('bench can omit provider.sort and reports the provider for each answer', async () => {
+  const s = benchSetup();
+  for (const sort of ['price', 'none']) {
+    const report = await runBench({
+      suite: s.suite, modes: ['extract'], models: ['fast'], sort,
+      run: (args, routing) => eyesRun(args, s.ctx, { key: KEY, fetch: s.fetch, ...routing }),
+    });
+    const markdown = renderMarkdown({ ...report, suite: 'fixture', models: ['fast'], repeat: 1 });
+    assert.ok(markdown.includes(`sort: ${sort}`));
+    assert.match(markdown, /\| log \| fast \| 1 \| Prov1 \|/);
+    assert.deepEqual(report.runs[0].answer_providers, ['Prov1']);
+  }
+  assert.deepEqual(s.chats.map((body) => body.provider), [
+    { zdr: true, data_collection: 'deny', sort: 'price' },
+    { zdr: true, data_collection: 'deny' },
+  ]);
+});
+
 // ---- CLI ----
 
 test('cli bench: argument checks, no key, a missing default suite never runs a model', () => {
@@ -271,16 +289,18 @@ test('cli bench: argument checks, no key, a missing default suite never runs a m
   assert.match(run(['--repeat', '0']).err, /--repeat must be a positive integer/);
   assert.equal(run(['--max-usd', '-1']).code, 2);
   assert.match(run(['--modes', 'extract,nope']).err, /--modes: one of/);
+  assert.match(run(['--sort', 'latency']).err, /--sort must be price or none/);
   assert.match(run(['--models', 'ghost']).err, /unknown model alias: ghost/);
   const nokey = run([]);
   assert.equal(nokey.code, 1);
   assert.match(nokey.err, /OpenRouter key is not set/);
   // grep only: no model and no key needed; the table goes to stdout, JSON to --out.
   const out = path.join(base, 'bench.json');
-  const g = run(['--modes', 'grep', '--out', out]);
+  const g = run(['--modes', 'grep', '--sort', 'none', '--out', out]);
   assert.equal(g.code, 0, g.err);
-  assert.match(g.out, /^## cheap-eyes bench: .*\n\nmodels: -; modes: grep; repeat: 1; runs: 1\n/);
+  assert.match(g.out, /^## cheap-eyes bench: .*\n\nmodels: -; modes: grep; repeat: 1; sort: none; runs: 1\n/);
   assert.match(g.out, /\| \(grep\) \| 1 \| 0 \| - \| - \| - \| - \| 1\/1 \| 0\.0000 \|/);
   const json = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(json.sort, 'none');
   assert.equal(json.runs[0].score.pass, true);
 });

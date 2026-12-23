@@ -7,7 +7,7 @@ import { AUTO, autoConfig, capFor, capText, noCapText, pinDate, pinPath, probeTi
 import { ledgerFor } from './budget.js';
 import { accountLine, candidates, defaultsLine, loadAccount, modelTable, renderModelTable, summarizeZdr } from './models.js';
 import { ApiError, OpenRouter } from './openrouter.js';
-import { aggregate, readUsage, utcDay } from './usage.js';
+import { aggregate, readUsage, usageBilling, utcDay } from './usage.js';
 
 function money(v) {
   return `$${(v ?? 0).toFixed(4)}`;
@@ -66,6 +66,51 @@ function autoSection(config, stateDir) {
   return { config: { ...autoConfig(config), models: { [AUTO]: { ids: pin.ids, params: {} } } }, head };
 }
 
+function tableUsd(amount, decimals) {
+  const minimum = 10 ** -decimals;
+  if (amount > 0 && amount < minimum) return `<$${minimum.toFixed(decimals)}`;
+  return `$${amount.toFixed(decimals)}`;
+}
+
+function paidTable(records) {
+  const rows = usageBilling(records);
+  if (!rows.length) return '';
+  const cell = (s) => String(s).replace(/[^\x20-\x7e]/g, '?').replaceAll('|', '\\|');
+  const out = [
+    'Job charges (all time)',
+    '| Model | Provider | Charge | Calls | Tokens in | Tokens out | Cost | blended USD/1M tokens |',
+    '|---|---|---|---:|---:|---:|---:|---:|',
+  ];
+  for (const row of rows) {
+    const { model, provider, type, calls, tokens_in, tokens_out, cost } = row;
+    const failed = type === 'failed attempt estimate';
+    const tokens = tokens_in + tokens_out;
+    const blended = type === 'measured' && tokens ? tableUsd(cost * 1e6 / tokens, 3) : '-';
+    out.push(`| ${cell(model ?? 'legacy, model split unknown')} | ${cell(provider || 'unnamed')} | ${type} | ${calls ?? '-'} | ${failed ? '-' : tokens_in} | ${failed ? '-' : tokens_out} | ${tableUsd(cost, 6)} | ${blended} |`);
+  }
+  return out.join('\n');
+}
+
+async function aliasAvailability(config, or, stateDir) {
+  const section = Object.keys(config.models).length ? { config } : autoSection(config, stateDir);
+  if (!Object.keys(section.config.models).length) return [];
+  try {
+    const [zdr, account] = await Promise.all([or.zdrEndpoints(), loadAccount(or)]);
+    const rows = [];
+    for (const { alias, resolved, ids } of modelTable(section.config, summarizeZdr(zdr), {}, account.ids)) {
+      const skipped = ids.filter((id) => !id.ok).map(({ id, reason }) => `${id} (${reason})`);
+      if (!skipped.length) continue;
+      const selected = account.error ? `first eligible in ZDR list: ${resolved ?? 'none'}` : (resolved ? `uses ${resolved}` : 'no usable id');
+      rows.push(`alias ${alias}: ${skipped.join(', ')}; ${selected}`);
+    }
+    if (account.error) rows.push('alias availability: account blocks not checked (account model list unavailable)');
+    return rows;
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e;
+    return ['alias availability: not checked (ZDR model list unavailable)'];
+  }
+}
+
 export async function modelsReport(config, or, { withCandidates = false, filters = {}, records = [], stateDir = null } = {}) {
   const [zdrList, account] = await Promise.all([or.zdrEndpoints(), loadAccount(or)]);
   const zdr = summarizeZdr(zdrList);
@@ -83,7 +128,8 @@ export async function modelsReport(config, or, { withCandidates = false, filters
       candidatesNote = '; account availability unknown';
     }
   }
-  return renderModelTable(rows, cands, { head: [...section.head, accountLine(account)], candidatesNote, emptyText: picked ? null : undefined });
+  const table = renderModelTable(rows, cands, { head: [...section.head, accountLine(account)], candidatesNote, emptyText: picked ? null : undefined });
+  return [table, paidTable(records)].filter(Boolean).join('\n\n');
 }
 
 export async function eyesStats(args, ctx, deps = {}) {
@@ -143,7 +189,12 @@ export async function eyesStats(args, ctx, deps = {}) {
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       lines.push(`models: unavailable (${e.message})`);
+      const paid = paidTable(records);
+      if (paid) lines.push('', paid);
     }
+  } else if (key) lines.push(...await aliasAvailability(config, or, stateDir));
+  else if (Object.keys(config.models).length || readPin(stateDir).pin) {
+    lines.push('alias availability: not checked (OpenRouter key unavailable)');
   }
   return lines.join('\n');
 }

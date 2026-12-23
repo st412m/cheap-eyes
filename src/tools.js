@@ -62,14 +62,15 @@ export const eyesResultInput = z.strictObject({
   offset: z.number().int().min(1).optional().describe('First result line (1-based)'),
   limit: z.number().int().min(1).max(200).optional().describe('Lines to return, max 200'),
   grep: z.string().min(1).optional().describe('JS regex over result lines'),
+  around: z.number().int().min(1).max(20).optional().describe('Masked lines per side of an extract quote'),
   check: z.union([z.boolean(), z.literal('all')]).optional().describe('Check report: true = items that are not ok; "all" = every item'),
-  source: z.string().min(1).max(500).optional().describe('Page a stored source text instead (name as in the result); offset = its line number'),
+  source: z.string().min(1).max(500).optional().describe('Page a saved source by name; offset is its source line number'),
   full: z.boolean().optional().describe('Do not clip lines over 400 chars'),
   cancel: z.boolean().optional().describe('Abort a running job'),
 });
 
 export const eyesStatsInput = z.strictObject({
-  models: z.boolean().optional().describe('Add the model table per alias'),
+  models: z.boolean().optional().describe('Add models and paid prices'),
   candidates: z
     .strictObject({
       min_context: z.number().int().positive().optional(),
@@ -96,13 +97,13 @@ export const TOOL_DEFS = {
   },
   eyes_result: {
     title: 'Read job result',
-    description: 'Read an eyes_run result by the id from its header: pages, grep, check report, the source text to verify a quote; cancel: true aborts a running job. No model call, free.',
+    description: 'Read eyes_run result pages, grep, check report, or source by id. Use around for extract quotes. Cancel a running job with cancel: true. Free.',
     inputSchema: eyesResultInput,
     annotations: { title: 'Read job result', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   eyes_stats: {
     title: 'Usage and models',
-    description: 'Spend today and all-time, budget left, OpenRouter key limit; models: true adds the model table. Check it before a large job or when eyes_run hits the budget. Free.',
+    description: 'Shows spend, budget, key limit, and alias availability. Use before a large job or when eyes_run hits the budget. models: true adds model details and paid prices. Free.',
     inputSchema: eyesStatsInput,
     annotations: { title: 'Usage and models', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },

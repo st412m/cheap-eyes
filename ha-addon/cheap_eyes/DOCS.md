@@ -81,7 +81,8 @@ refusal names its limit. More:
 `extract` sends large inputs in smaller pieces to help the model find matching
 lines throughout a file. Each call sees one piece and can miss a connection
 between distant lines. Adjust `max_extract_chunk_bytes` in the app options if a
-task needs larger pieces and the model's context allows it.
+task needs larger pieces and the model's context allows it. The app warns below
+10,000 bytes because small pieces can create many paid calls.
 
 A `files` entry may be an `http(s)` URL; the app fetches the page itself and the page
 never passes through the agent. Private and local addresses (your LAN, Home Assistant
@@ -102,7 +103,9 @@ More: [URL fetch](https://github.com/st412m/cheap-eyes/blob/main/docs/security.m
 Every job is stored in `/data/results` (`<id>.md` + `<id>.check.json`) and served back
 through the `eyes_result` tool: paged lines, grep over the result, the check report.
 For documents, web pages and `schema` jobs the text the model was given is kept too
-(`<id>.sources/`), and `eyes_result` with `source` pages it, so a quote can be checked.
+(`<id>.sources/`), and `eyes_result` with `source` pages it. Plain-text `extract`
+jobs save just the masked lines kept within 20 source lines of each checked quote.
+Use `eyes_result` with `around` to see the context for an extract quote.
 The agent never needs file access. The results folder is excluded from Home Assistant
 backups; the usage log (`/data/usage.jsonl`, no content) and the export manifest are
 kept.
@@ -129,7 +132,9 @@ unusable is skipped, and when none is left the server picks again.
 With aliases in `models`, each alias lists ids in priority order; the server uses the
 first one that is usable and falls back to the next. `eyes_stats {models: true}` shows
 the default alias per mode (or the pin), the resolved id per alias with live context
-and price, and each alias's check pass rate.
+and list prices, each alias's check pass rate, and the measured and estimated job
+charges by model and provider. The run header and ordinary `eyes_stats` identify
+unusable model IDs and the reason.
 
 Every request asks for Zero Data Retention endpoints (`provider.zdr: true`,
 `data_collection: "deny"`); a model id without a ZDR endpoint is refused, never

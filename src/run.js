@@ -11,7 +11,7 @@ import { expandFiles } from './input/files.js';
 import { compileCheck, GrepStream } from './input/grep.js';
 import { openSource, openUrlSource } from './input/extract.js';
 import { arraySource, JobBudget, jobTooLarge, scanSource } from './input/scan.js';
-import { writeSources } from './sources.js';
+import { writeAround, writeSources } from './sources.js';
 import { assignNames, chunkBlocks, estimateTokens, fileHeader, fileItems, splitChunk } from './input/render.js';
 import { resolveTimeOptions } from './input/timefilter.js';
 import { Masker } from './mask.js';
@@ -27,7 +27,7 @@ import { checkSchemaJob, parseSchema, SCHEMA_PROBLEMS, schemaSummaryLine, schema
 import { planExport, writeExport } from './export.js';
 import { FRAME_CLOSE, FRAME_OPEN, neutralize, SOURCE_CLOSE, SOURCE_OPEN } from './frame.js';
 import { allocateResult, running, writeCheck, writeResult, writeResultText } from './results.js';
-import { appendUsage } from './usage.js';
+import { addBilling, appendUsage } from './usage.js';
 
 // Output cap per chunk when the caller gives none (still capped per model id).
 export const DEFAULT_MAX_TOKENS = { extract: 16000, schema: 8000, draft: 4096, edits: 4096 };
@@ -57,7 +57,7 @@ export function resolveModelChoice(model, mode, config) {
 // The exact request body. Server-owned fields are set last so config params can never replace them.
 // `maxPrice`: { prompt, completion } in USD per 1M tokens (maxPriceOf), or null for no cap;
 // OpenRouter then routes only to endpoints within it and fails the request when none fits.
-export function buildRequestBody({ modelId, params, system, user, maxTokens, maxPrice = null }) {
+export function buildRequestBody({ modelId, params, system, user, maxTokens, maxPrice = null, providerSort = 'price' }) {
   return {
     ...params,
     model: modelId,
@@ -65,7 +65,7 @@ export function buildRequestBody({ modelId, params, system, user, maxTokens, max
       { role: 'system', content: system },
       { role: 'user', content: user },
     ],
-    provider: { zdr: true, data_collection: 'deny', sort: 'price', ...(maxPrice ? { max_price: { prompt: maxPrice.prompt, completion: maxPrice.completion } } : {}) },
+    provider: { zdr: true, data_collection: 'deny', ...(providerSort === 'none' ? {} : { sort: 'price' }), ...(maxPrice ? { max_price: { prompt: maxPrice.prompt, completion: maxPrice.completion } } : {}) },
     plugins: [{ id: 'context-compression', enabled: false }],
     max_completion_tokens: maxTokens,
   };
@@ -278,6 +278,7 @@ export function chunkInput(input, contextTokens, maxPrompt = null, maxExtractChu
 export function planJob(input, choice, { zdr, config, requested, account = null, hint = choice.hint }) {
   const screened = screenIds(choice.ids, zdr, config, account);
   const extra = [];
+  const unusable = new Map(screened.filter((s) => !s.ok).map(({ id, reason }) => [id, reason]));
   const usable = [];
   for (const s of screened.filter((x) => x.ok)) {
     let chunked;
@@ -285,20 +286,43 @@ export function planJob(input, choice, { zdr, config, requested, account = null,
       chunked = chunkInput(input, s.context, s.facts.maxPrompt, config.max_extract_chunk_bytes);
     } catch (e) {
       if (!(e instanceof InputError)) throw e;
-      extra.push(`${s.id}: context too small (${s.context} tokens: ${e.message})`);
+      unusable.set(s.id, `context too small (${s.context} tokens: ${e.message})`);
+      extra.push(`${s.id}: ${unusable.get(s.id)}`);
       continue;
     }
     const promptMax = chunked.chunks.reduce((max, chunk) => Math.max(max, chunk.promptTokens), 0);
     const maxTokens = capMaxTokens(requested, s.facts, s.context, promptMax);
     if (maxTokens < 1) {
-      extra.push(`${s.id}: context too small (${s.context} tokens, prompt ~${promptMax})`);
+      unusable.set(s.id, `context too small (${s.context} tokens, prompt ~${promptMax})`);
+      extra.push(`${s.id}: ${unusable.get(s.id)}`);
       continue;
     }
     usable.push({ ...s, ...chunked, maxTokens });
   }
   if (usable.length === 0) throw noUsableModel(choice.label, screened, extra, hint);
   const [primary, ...fallbacks] = usable;
-  return { primary, fallbacks, chunks: primary.chunks, budget: primary.budget, maxBytes: primary.maxBytes };
+  for (const cand of fallbacks) {
+    const skipped = primary.chunks.filter((chunk) => !chunkOutputLimit(cand, chunk, requested)).length;
+    if (skipped) unusable.set(cand.id, `context or prompt limit too small for ${skipped}/${primary.chunks.length} planned chunks`);
+  }
+  const unusableIds = choice.ids.filter((id) => unusable.has(id)).map((id) => ({ id, reason: unusable.get(id) }));
+  return { primary, fallbacks, chunks: primary.chunks, budget: primary.budget, maxBytes: primary.maxBytes, unusableIds };
+}
+
+function chunkOutputLimit(cand, chunk, requested, fixed) {
+  const maxTokens = fixed ?? capMaxTokens(requested, cand.facts, cand.context, chunk.promptTokens);
+  if (maxTokens < 1 || chunk.promptTokens + maxTokens > cand.context) return 0;
+  if (cand.facts.maxPrompt && chunk.promptTokens > cand.facts.maxPrompt) return 0;
+  return maxTokens;
+}
+
+function unavailableLines(plan) {
+  return (plan.unusableIds ?? []).map(({ id, reason }) => `model skipped: ${id}: ${reason}`);
+}
+
+function plannedPrimaryLine(choice, plan) {
+  if (!plan.primary || choice.ids[0] === plan.primary.id) return [];
+  return [`planned primary: ${plan.primary.id}`];
 }
 
 // ---- cost estimate ----
@@ -456,11 +480,10 @@ async function runChunk(chunk, plan, run) {
   const tried = [];
   const failures = new Map(); // id → the last error OpenRouter answered for it
   for (const cand of candidates) {
-    const maxTokens = cand === plan.primary ? plan.primary.maxTokens : capMaxTokens(requested, cand.facts, cand.context, chunk.promptTokens);
-    if (maxTokens < 1 || chunk.promptTokens + maxTokens > cand.context) continue;
-    if (cand.facts.maxPrompt && chunk.promptTokens > cand.facts.maxPrompt) continue;
+    const maxTokens = chunkOutputLimit(cand, chunk, requested, cand === plan.primary ? plan.primary.maxTokens : undefined);
+    if (!maxTokens) continue;
     tried.push(cand.id);
-    const body = buildRequestBody({ modelId: cand.id, params: choice.params, system: input.system, user: chunk.user, maxTokens, maxPrice: maxPriceOf(config.max_price_usd_per_mtok) });
+    const body = buildRequestBody({ modelId: cand.id, params: choice.params, system: input.system, user: chunk.user, maxTokens, maxPrice: maxPriceOf(config.max_price_usd_per_mtok), providerSort: run.providerSort });
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (signal?.aborted) throw new ApiError('cancelled', { status: 0, errorType: 'cancelled' });
       const handle = reserveOrExplain(ledger, worstCaseCost(cand.pricing, chunk.promptTokens, maxTokens), config.daily_budget_usd, run.budgetHint);
@@ -475,6 +498,7 @@ async function runChunk(chunk, plan, run) {
           failedCost += est;
           run.extra.cost += est;
           run.extra.attempts++;
+          addBilling(run.failedBilling, { model: cand.id, provider: null, type: 'failed attempt estimate', cost: est });
         }
         if (!(e instanceof ApiError) || e.errorType === 'cancelled') throw e;
         lastErr = e;
@@ -494,7 +518,7 @@ async function runChunk(chunk, plan, run) {
         requested_id: cand.id,
         model: typeof res.model === 'string' ? res.model : cand.id,
         // The upstream provider OpenRouter routed to, when the response names it.
-        provider: typeof res.provider === 'string' ? res.provider : null,
+        provider: typeof res.provider === 'string' && res.provider.trim() ? res.provider : null,
         text: contentText(choice0.message),
         finish_reason: choice0.finish_reason ?? null,
         truncated: choice0.finish_reason === 'length',
@@ -585,6 +609,7 @@ function dryRunHeader(id, input, plan, choice, modelId, contextNote, maxTokens, 
   lines.push('eyes_run DRY RUN: nothing was sent to a model');
   lines.push(`result: ${id} (exact request bodies; read with eyes_result)`);
   lines.push(modelLine ?? `model: ${choice.label} -> ${modelId}`);
+  lines.push(...(modelLine ? plannedPrimaryLine(choice, plan) : []), ...(choice.notes ?? []), ...unavailableLines(plan));
   if (capLine) lines.push(capLine);
   lines.push(`mode: ${input.mode}`);
   lines.push(`files: ${input.files.length}, lines sent: ${input.files.reduce((s, f) => s + f.lines_sent, 0)}, input bytes: ${input.jobBytes}`);
@@ -612,11 +637,12 @@ export function costNote(rec) {
   return ` (estimated: ${parts.join(', ') || 'partly'})`;
 }
 
-function runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit = 0, exported, exportError, accountNote, capLine = null }) {
+function runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit = 0, exported, exportError, aroundUnavailable, plan, capLine = null }) {
   const done = outs.filter(Boolean);
   const lines = [];
   lines.push(`eyes_run result: ${id}${status === 'done' ? '' : ` - ${status.toUpperCase()}`}`);
   if (error) lines.push(`error: ${error}`);
+  if (aroundUnavailable) lines.push('warning: lines around quotes were not saved');
   if (exported?.length) lines.push(`export: ${exported.join(', ')}`);
   if (exportError) lines.push(`export failed: ${exportError}`);
   const used = [...new Set(done.map((o) => o.model))];
@@ -624,12 +650,14 @@ function runHeader(id, { input, choice, rec, outs, checks, text, status, error, 
     // The picked models: the line as it was decided (pinned, picked, re-picked); the
     // ids used follow on their own line when they are not just the first one.
     lines.push(choice.modelLine);
+    lines.push(...plannedPrimaryLine(choice, plan));
     if (used.length && (used.length > 1 || used[0] !== rec.primary)) lines.push(`used: ${used.join(', ')}`);
     for (const n of choice.notes ?? []) lines.push(n);
   } else {
     lines.push(`model: ${choice.label} -> ${rec.primary}${used.length ? ` (used: ${used.join(', ')})` : ''}`);
   }
-  if (accountNote) lines.push(accountNote);
+  lines.push(...unavailableLines(plan));
+  if (plan.accountNote) lines.push(plan.accountNote);
   if (capLine) lines.push(capLine);
   lines.push(`mode: ${input.mode}; files: ${input.files.length}; chunks: ${done.length}/${outs.length}`);
   lines.push(`tokens in ${rec.tokens_in} / out ${rec.tokens_out}; cost $${rec.cost.toFixed(6)}${costNote(rec)}; ${rec.ms} ms`);
@@ -735,7 +763,7 @@ export async function eyesRun(args, ctx, deps = {}) {
     if (!auto) return dryRun(args, ctx, { input, choice: named, requested, zdr, zdrError });
     // Never probes, never picks, never touches the pin.
     const peek = peekAuto({ stateDir: stateDirOf(ctx), config, zdr });
-    return dryRun(args, { ...ctx, config: peek.config }, { input, choice: peek.choice, requested, zdr, zdrError, modelLine: peek.modelLine });
+    return dryRun(args, { ...ctx, config: peek.config }, { input, choice: peek.choice, requested, zdr, zdrError, modelLine: peek.modelLine, pinNotes: peek.notes, pinSkipped: peek.skipped });
   }
   if (account?.status === 401 && keyInfo.source === 'file') throw new InputError(await refusedKeyText(ctx, deps, account.error));
   if (!zdr) throw new InputError(`cannot resolve a model: the ZDR endpoint list is unavailable (${zdrError})`);
@@ -776,7 +804,7 @@ export async function eyesRun(args, ctx, deps = {}) {
       if (e instanceof ApiError) throw new InputError(`cannot pick a model: ${e.message}`);
       throw e;
     }
-    choice = { ...a.choice, modelLine: a.modelLine, notes: a.notes, hint: PICK_HINT };
+    choice = { ...a.choice, modelLine: a.modelLine, notes: a.notes, pinSkipped: a.skipped, hint: PICK_HINT };
     jobCtx = { ...ctx, config: a.config };
   }
 
@@ -802,6 +830,8 @@ async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or,
   plan.accountNote = account.error ? `account availability: unknown (${account.error})` : null;
   const chunks = plan.chunks.map((c, i) => ({ ...c, index: i + 1 }));
   const modelLine = choice.modelLine ?? `model: ${choice.label} -> ${plan.primary.id}`;
+  const unusable_ids = [...(choice.pinSkipped ?? []), ...plan.unusableIds];
+  const modelNotes = [...(choice.modelLine ? plannedPrimaryLine(choice, plan) : []), ...(choice.notes ?? []), ...unavailableLines(plan)];
 
   const created = new Date(nowFn()).toISOString();
   const id = await allocateResult(
@@ -816,7 +846,8 @@ async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or,
       alias: choice.alias,
       primary: plan.primary.id,
       async: Boolean(args.async),
-      header: `eyes_run running: ${rid}\n${modelLine}\nmode: ${args.mode}; files: ${input.files.length}; chunks: ${chunks.length}`,
+      unusable_ids,
+      header: [`eyes_run running: ${rid}`, modelLine, ...modelNotes, `mode: ${args.mode}; files: ${input.files.length}; chunks: ${chunks.length}`].join('\n'),
     }),
     new Date(nowFn()),
   );
@@ -830,6 +861,8 @@ async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or,
   const job = { controller, progress: { done: 0, total: chunks.length } };
   const run = {
     extra: { cost: 0, attempts: 0, estimated: false },
+    failedBilling: new Map(),
+    providerSort: deps.providerSort,
     or,
     ledger,
     config,
@@ -852,7 +885,7 @@ async function runPrepared({ args, ctx, input, choice, zdr, account, ledger, or,
       header: [
         `eyes_run started (async): ${id}`,
         `${modelLine}; mode: ${args.mode}; files: ${input.files.length}; chunks: ${chunks.length}`,
-        ...(choice.notes ?? []),
+        ...modelNotes,
         ...(noCapLine(config) ? [noCapLine(config)] : []),
         `poll: eyes_result {"id": "${id}"}; cancel: eyes_result {"id": "${id}", "cancel": true}`,
       ].join('\n'),
@@ -1005,6 +1038,8 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
   failure = re.failure;
   const done = outs.filter(Boolean);
   const billed = [...done, ...dropped];
+  const billing = new Map();
+  for (const out of billed) addBilling(billing, { ...out, type: out.cost_estimated ? 'estimated' : 'measured' });
   const cancelled = run.signal.aborted;
   const status = cancelled ? 'cancelled' : failure ? 'failed' : 'done';
   const error = status === 'done' ? null : cancelled ? 'cancelled' : failureText(failure);
@@ -1024,6 +1059,7 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
     alias: choice.alias,
     primary: plan.primary.id,
     models_used: [...new Set(billed.map((o) => o.model))],
+    billing: [...billing.values(), ...run.failedBilling.values()],
     // A URL is logged by host and size only, never its path or query.
     files: input.files.map((f) => (f.host ? { name: f.host, bytes: f.bytes, url: true } : { name: f.name, bytes: f.bytes })),
     chunks: chunks.length,
@@ -1043,7 +1079,9 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
   };
   if (status !== 'done') rec.error = failure instanceof BudgetError ? 'budget' : cancelled ? 'cancelled' : (failure?.errorType ?? `http_${failure?.status ?? 0}`);
 
-  const meta = (header, exported) => ({
+  let around = null;
+  let aroundUnavailable = false;
+  const meta = (header, exported, excerptIndex = null) => ({
     id,
     status,
     error,
@@ -1053,6 +1091,7 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
     finished: new Date(nowFn()).toISOString(),
     alias: choice.alias,
     primary: plan.primary.id,
+    unusable_ids: [...(choice.pinSkipped ?? []), ...plan.unusableIds],
     models_used: rec.models_used,
     tokens_in: rec.tokens_in,
     tokens_out: rec.tokens_out,
@@ -1091,41 +1130,54 @@ async function execute({ id, args, ctx, input, choice, plan, run, chunks: firstC
       ...(hints[i] ? { hint: hints[i] } : {}),
     })),
     checks,
+    ...(excerptIndex ? { around: excerptIndex } : {}),
+    ...(aroundUnavailable ? { around_unavailable: true } : {}),
     export: exported ?? null,
     header,
   });
 
-  // Optional export, only for a finished job.
-  let exported = null;
-  let exportError = null;
-  if (status === 'done' && (args.export_to !== undefined || config.export_dir)) {
-    try {
-      const t = await planExport({ config, exportTo: args.export_to, id, platform });
-      if (t) {
-        const plainHeader = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, accountNote: plan.accountNote, capLine: noCapLine(config) });
-        exported = await writeExport({
-          config,
-          stateDir: stateDirOf(ctx),
-          files: [
-            { path: t.md, text },
-            { path: t.check, text: JSON.stringify(meta(plainHeader, null), null, 2) + '\n' },
-          ],
-          overwrite: Boolean(args.overwrite),
-          resultId: id,
-          platform,
-          now: nowFn(),
-        });
+  try {
+    await writeResultText(resultsDir, id, text);
+    if (args.mode === 'extract' && tool === 'eyes_run') {
+      try {
+        around = await writeAround(resultsDir, id, input, checks);
+      } catch {
+        aroundUnavailable = true;
       }
-    } catch (e) {
-      exportError = e instanceof InputError ? e.message : `internal error: ${e?.message ?? e}`;
     }
-  }
 
-  const header = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, exported, exportError, accountNote: plan.accountNote, capLine: noCapLine(config) });
-  await writeResultText(resultsDir, id, text);
-  await writeCheck(resultsDir, id, meta(header, exported));
-  await appendUsage(stateDirOf(ctx), rec);
-  return { id, header, text, outs: done, plan, input, status, error, checks, exported, exportError, rec };
+    // Optional export, only for a finished job.
+    let exported = null;
+    let exportError = null;
+    if (status === 'done' && (args.export_to !== undefined || config.export_dir)) {
+      try {
+        const t = await planExport({ config, exportTo: args.export_to, id, platform });
+        if (t) {
+          const plainHeader = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, aroundUnavailable, plan, capLine: noCapLine(config) });
+          exported = await writeExport({
+            config,
+            stateDir: stateDirOf(ctx),
+            files: [
+              { path: t.md, text },
+              { path: t.check, text: JSON.stringify(meta(plainHeader, null), null, 2) + '\n' },
+            ],
+            overwrite: Boolean(args.overwrite),
+            resultId: id,
+            platform,
+            now: nowFn(),
+          });
+        }
+      } catch (e) {
+        exportError = e instanceof InputError ? e.message : `internal error: ${e?.message ?? e}`;
+      }
+    }
+
+    const header = runHeader(id, { input, choice, rec, outs, checks, text, status, error, hints, resplit, exported, exportError, aroundUnavailable, plan, capLine: noCapLine(config) });
+    await writeCheck(resultsDir, id, meta(header, exported, around));
+    return { id, header, text, outs: done, plan, input, status, error, checks, exported, exportError, rec };
+  } finally {
+    await appendUsage(stateDirOf(ctx), rec);
+  }
 }
 
 // Context of a dry run of the picked models before anything is picked.
@@ -1133,9 +1185,9 @@ const UNPICKED_CONTEXT = 32000;
 
 // `choice` null: picked models, nothing picked yet; the bodies carry model null and
 // the chunks are sized with max_context or 32 000.
-async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrError, modelLine = null }) {
+async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrError, modelLine = null, pinNotes, pinSkipped }) {
   const { config, resultsDir } = ctx;
-  const choice = given ?? { alias: 'auto', label: 'auto', ids: [], params: { reasoning: { effort: 'none' } } };
+  const choice = { ...(given ?? { alias: 'auto', label: 'auto', ids: [], params: { reasoning: { effort: 'none' } } }), notes: pinNotes };
   let plan;
   let modelId;
   let maxTokens;
@@ -1177,6 +1229,7 @@ async function dryRun(args, ctx, { input, choice: given, requested, zdr, zdrErro
         created: new Date().toISOString(),
         alias: choice.alias,
         model_id: modelId,
+        unusable_ids: [...(pinSkipped ?? []), ...(plan.unusableIds ?? [])],
         max_completion_tokens: maxTokens,
         context: contextNote,
         zdr_error: zdrError,

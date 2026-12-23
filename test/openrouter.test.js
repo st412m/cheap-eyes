@@ -566,12 +566,13 @@ test('usage log carries names, sizes, tokens, cost — never task, content or ou
   for (const m of ['TASK-MARKER', 'CONTENT-MARKER', 'OUTPUT-MARKER', KEY]) assert.ok(!raw.includes(m), m);
   const rec = JSON.parse(raw.trim());
   assert.deepEqual(Object.keys(rec).sort(), [
-    'alias', 'check', 'chunks', 'chunks_done', 'cost', 'cost_estimated', 'failed_attempts', 'files', 'mode', 'models_used', 'ms', 'primary', 'result_id', 'status', 'tokens_in', 'tokens_out', 'tool', 'truncated', 'ts', 'usage_cost_missing',
+    'alias', 'billing', 'check', 'chunks', 'chunks_done', 'cost', 'cost_estimated', 'failed_attempts', 'files', 'mode', 'models_used', 'ms', 'primary', 'result_id', 'status', 'tokens_in', 'tokens_out', 'tool', 'truncated', 'ts', 'usage_cost_missing',
   ]);
   assert.equal(rec.cost_estimated, false);
   assert.deepEqual(rec.files, [{ name: 'secret-notes.md', bytes: 20 }]);
   assert.equal(rec.tokens_in, 100);
   assert.equal(rec.cost, 0.0001);
+  assert.deepEqual(rec.billing, [{ model: rec.models_used[0], provider: null, type: 'measured', calls: 1, tokens_in: rec.tokens_in, tokens_out: rec.tokens_out, cost: rec.cost }]);
 });
 
 test('every request goes to openrouter.ai only', async () => {

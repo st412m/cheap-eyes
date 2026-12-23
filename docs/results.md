@@ -18,7 +18,7 @@ through [`eyes_result`](tools.md#eyes_result). Writing into your folders is opti
 | Home Assistant app | `/data/results` inside the app (excluded from HA backups) |
 
 Each job is `<id>.md` + `<id>.check.json`, id `YYYY-MM-DD_HHMMSS-<mode>-<hash>` (UTC),
-plus `<id>.sources/` when it keeps [source copies](#source-copies).
+plus `<id>.sources/` when it keeps [source copies](#source-copies) or quote excerpts.
 
 ## Source copies
 
@@ -33,19 +33,36 @@ without the original file or page:
 | `index.json` | Per source: `name`, `kind` (`file` or `url`), the path or the URL (query values masked), the final URL after redirects, content type, format, `encoding` (the charset of text) and `encoding_note` (why it is not UTF-8: `fallback: not valid UTF-8` or `Content-Type`), size, sha256 of the raw input, fetch time, pages, lines. |
 
 `eyes_result {id, source: "<name>"}` pages and greps it (see
-[tools](tools.md#eyes_result)). Plain local text files of `extract`, `draft` and
-`edits` jobs get no copy: the file itself is the source. A plain local text file of a
-`schema` job, and a URL served as plain text, are read as a stream, so the copy holds
+[tools](tools.md#eyes_result)). A plain local text file of a `schema` job, and a URL
+served as plain text, are read as a stream, so the copy holds
 the lines sent to the model, with their own numbers; `index.json` gives `lines_kept` when not every line was sent, and
 `lines` is `null` when a `#L` range stopped the reading (the sha256 still covers the
-whole file). Source copies are pruned with their result and count toward
+whole file). Source copies and quote excerpts are pruned with their result and count toward
 `results_max_mb`.
+
+### Quote excerpts
+
+`eyes_result {id, around: 3}` shows the saved masked lines around checked `extract`
+quotes, including quotes from finished chunks of failed or cancelled jobs. Plain
+local text keeps only the lines the job kept within 20 source lines on either side
+of each quote. It stores each line once, even when windows touch or overlap. The
+UTF-8 excerpts are in `<id>.sources/around-<n>.txt`. The `around.json` index maps
+them to their original line numbers and records folded repeats. For small inputs
+the index goes in the result metadata if storing it beside the excerpts would
+exceed the kept-text byte count. For documents and URLs the
+same index points to the existing masked copies and records which lines and folds
+the job kept. Filtered lines appear as gaps. The original source is never reopened
+when reading these excerpts.
 
 ## The usage log
 
 The usage log `usage.jsonl` next to the results store holds times, aliases, model ids,
-file names and sizes (for a URL only the host), tokens, cost and check counts — no task
-text, no content, no model output. Bench runs are logged like any `eyes_run`. `eyes_stats` and the model table read it.
+file names and sizes (for a URL only the host), tokens, cost and check counts. It
+contains no task text, source text or model output. New records break out calls,
+tokens and cost by actual model and provider, with separate estimated charges.
+Providers omitted by OpenRouter stay unnamed. Re-split calls count even when their
+answers were replaced. Bench runs are logged like any `eyes_run`. `eyes_stats`
+and the model table read this log.
 
 ## Export
 

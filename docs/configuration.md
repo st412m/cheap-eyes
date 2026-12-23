@@ -218,6 +218,8 @@ between distant lines can miss it when those lines land in different chunks.
 Set `max_extract_chunk_bytes` in the settings file or the Home Assistant app, or
 run `cheap-eyes set max_extract_chunk_bytes 360000` to raise it. To try the change
 without calling a model, use `eyes_run` with `dry_run: true`.
+The value is in bytes. `set`, `check-config` and server startup warn below
+10,000 bytes because small chunks can create many paid calls.
 The fixed model-selection probe uses the standard target regardless of this setting.
 
 ### Charset of plain text

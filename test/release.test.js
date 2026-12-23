@@ -121,6 +121,7 @@ test('each tool description names its alternative or follow-up; all three stay u
   names('eyes_run', ['grep', 'eyes_result']);
   names('eyes_result', ['eyes_run', 'cancel']);
   names('eyes_stats', ['eyes_run']);
+  assert.match(d.eyes_stats, /before a large job.*when eyes_run hits the budget/i);
   const total = Object.values(d).join('').length;
   assert.ok(total < 800, `${total} characters`);
 });

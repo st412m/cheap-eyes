@@ -144,6 +144,11 @@ suggestions only. The same table is `eyes_stats {models: true}`. `cheap-eyes mod
 reads the account list only when `CHEAP_EYES_OPENROUTER_KEY` is set; without it
 availability is unknown.
 
+Both commands also show job charges from the local usage log by model and provider.
+The paid price is USD per million input and output tokens combined. Estimated
+charges have their own rows. An old job with several models appears once as
+`legacy, model split unknown`, with its undivided tokens and cost.
+
 The pass rate shows invented quotes, not missed ones. To compare models on recall and
 precision against expected answers, run [`cheap-eyes bench`](bench.md) on a suite of
 your own documents.

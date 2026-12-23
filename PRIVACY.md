@@ -120,14 +120,19 @@ In the state folder (`%LOCALAPPDATA%\cheap-eyes` or `~/.local/state/cheap-eyes`;
   bodies, masked input and task included.
 - **Source copies:** `results/<id>.sources/` keeps the masked text as it was numbered for
   the model, with the path or URL and a SHA-256 of the original: always for documents and
-  pages, for plain text files in `schema` mode only.
-- **Retention:** results and their source copies are deleted after
+  pages, and for plain text files in `schema` mode. For plain-text `extract` jobs
+  the folder holds only the masked lines the job kept within 20 source lines of a
+  checked quote, with their original line numbers and fold ranges. Viewing these
+  excerpts uses the stored result.
+- **Retention:** results, source copies and quote excerpts are deleted after
   `results_retention_days` (default 14), and the oldest go first while the store is over
   `results_max_mb` (default 500). This runs when the server starts and every hour while
   it runs; a running job is never touched.
 - **Usage log:** `usage.jsonl`, one line per job: time, mode, alias, models, file names
-  and sizes (a page by its host only), tokens, cost and status. Never the task, the file
-  content or the answer. It is not pruned; the daily budget is counted from it.
+  and sizes (a page by its host only), tokens, cost and status. New jobs also record
+  summed calls, tokens and charges by model and provider, with estimates marked.
+  The log contains no task, file content or answer. It is not pruned; the daily
+  budget is counted from it.
 - **Picked models:** `models.json` (the ids, the price cap, the test results) and
   `probe/` with the built-in test text.
 - **Exports:** only when you set `write_roots` and then `export_dir` or a job's

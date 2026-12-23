@@ -302,7 +302,7 @@ function scoreRun(c, res) {
  * `run(args)` is eyes_run bound to the bench context. Stops at the first budget refusal
  * and returns what was done.
  */
-export async function runBench({ suite, models, modes, repeat = 1, run, ledger, log = () => {} }) {
+export async function runBench({ suite, models, modes, repeat = 1, sort = 'price', run, ledger, log = () => {} }) {
   const cases = suite.cases.filter((c) => !modes || modes.includes(c.mode));
   const runs = [];
   let aborted = null;
@@ -320,11 +320,12 @@ export async function runBench({ suite, models, modes, repeat = 1, run, ledger, 
         const t0 = Date.now();
         const row = { case: c.id, mode: c.mode, model: model ?? '(grep)', rep };
         try {
-          const res = await run(args);
+          const res = await run(args, { providerSort: sort });
           Object.assign(row, {
             status: 'done',
             result_id: res.id,
             provider: c.mode === 'grep' ? 'none' : providerOf(res.outs),
+            answer_providers: (res.outs ?? []).map(({ provider }) => provider ?? null),
             models_used: res.rec.models_used,
             cost: res.rec.cost,
             tokens_in: res.rec.tokens_in,
@@ -345,7 +346,7 @@ export async function runBench({ suite, models, modes, repeat = 1, run, ledger, 
       }
     }
   }
-  return { runs, aborted, groups: summarize(runs) };
+  return { runs, aborted, sort, groups: summarize(runs) };
 }
 
 function ratio(a, b) {
@@ -413,8 +414,11 @@ function table(title, groups) {
 }
 
 export function renderMarkdown(report) {
-  const head = [`## cheap-eyes bench: ${report.suite}`, '', `models: ${report.models.join(', ') || '-'}; modes: ${report.modes?.join(', ') ?? 'all'}; repeat: ${report.repeat}; runs: ${report.runs.length}${report.aborted ? `; STOPPED: ${report.aborted}` : ''}`];
+  const head = [`## cheap-eyes bench: ${report.suite}`, '', `models: ${report.models.join(', ') || '-'}; modes: ${report.modes?.join(', ') ?? 'all'}; repeat: ${report.repeat}; sort: ${report.sort ?? 'price'}; runs: ${report.runs.length}${report.aborted ? `; STOPPED: ${report.aborted}` : ''}`];
   const failed = report.runs.filter((r) => r.status !== 'done');
   const tail = failed.length ? ['', 'Failed runs:', ...failed.map((r) => `- ${r.case} ${r.model} #${r.rep}: ${r.error}`)] : [];
-  return [...head, '', table('By model', report.groups.by_model), '', table('By provider', report.groups.by_provider), ...tail].join('\n') + '\n';
+  const cell = (value) => String(value).replace(/[\r\n]/g, ' ').replaceAll('|', '\\|');
+  const answers = ['### Answers', '', '| Case | Model | Repeat | Provider |', '|---|---|---:|---|'];
+  for (const r of report.runs) answers.push(`| ${cell(r.case)} | ${cell(r.model)} | ${r.rep} | ${cell(r.provider)} |`);
+  return [...head, '', table('By model', report.groups.by_model), '', table('By provider', report.groups.by_provider), '', ...answers, ...tail].join('\n') + '\n';
 }

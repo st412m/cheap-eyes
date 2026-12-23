@@ -413,6 +413,11 @@ export function capFromEnv(env = process.env) {
   return { in: read(PRICE_IN_ENV), out: read(PRICE_OUT_ENV) };
 }
 
+export function extractChunkBytesWarning(bytes) {
+  if (bytes < 10000) return `warning: max_extract_chunk_bytes is ${bytes} bytes (not KB); this can create many paid calls`;
+  return null;
+}
+
 // A max_file_bytes set in the settings file meant the plain text file size before
 // 0.4.0: one line saying what it limits now. Null when it is not set there.
 export function maxFileBytesNote(loaded) {

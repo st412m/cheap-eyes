@@ -369,11 +369,17 @@ function usePin(pin, zdr, cfg, accountIds) {
   const screened = screenIds(pin.ids, zdr, cfg, accountIds);
   const i = screened.findIndex((s) => s.ok);
   if (i < 0) return null;
+  const skipped = screened.filter((s) => !s.ok).map(({ id, reason }) => ({ id, reason }));
   return {
     choice: autoChoice(screened.slice(i).filter((s) => s.ok).map((s) => s.id)),
     modelLine: `model: auto -> ${screened[i].id} (pinned ${pinDate(pin)})`,
-    notes: screened.slice(0, i).map((s) => `pinned ${s.id} skipped: ${s.reason}`),
+    skipped,
+    notes: pinSkippedLines(skipped),
   };
+}
+
+function pinSkippedLines(skipped) {
+  return skipped.map(({ id, reason }) => `pinned ${id} skipped: ${reason}`);
 }
 
 function probeLine(pin) {
@@ -395,21 +401,23 @@ export async function resolveAuto({ stateDir, config, zdr, accountIds, pick, now
     notes.push(`the pin file could not be used (${read.error})${aside ? `; kept as ${aside}` : ''}; picked again`);
     read = { pin: null };
   }
-  let old = null;
+  let skipped = [];
   if (read.pin) {
     const r = usePin(read.pin, zdr, cfg, accountIds);
     if (r) return { ...r, config: cfg, notes: [...notes, ...r.notes] };
-    old = { id: read.pin.ids[0], reason: screenIds([read.pin.ids[0]], zdr, cfg, accountIds)[0].reason };
+    skipped = screenIds(read.pin.ids, zdr, cfg, accountIds).map(({ id, reason }) => ({ id, reason }));
   }
   const got = await pick(read.pin?.picked_at ?? null);
   if (!got.picked) {
     const r = usePin(got.pin, zdr, cfg, accountIds);
     if (!r) throw new InputError(`the models another cheap-eyes process just picked are not usable here (${got.pin.ids.join(', ')}); ${PICK_HINT}`);
-    return { ...r, config: cfg, notes: [...notes, ...r.notes] };
+    const prior = skipped.filter(({ id }) => !r.skipped.some((s) => s.id === id));
+    return { ...r, config: cfg, skipped: [...prior, ...r.skipped], notes: [...notes, ...pinSkippedLines(prior), ...r.notes] };
   }
   const first = got.pin.probe.find((p) => p.id === got.pin.ids[0]);
+  const [old, ...others] = skipped;
   const modelLine = old ? `model: auto re-picked: ${old.id} -> ${got.pin.ids[0]} (${old.reason})` : `model: auto picked ${got.pin.ids[0]} (probe ok, $${(first?.cost ?? 0).toFixed(6)})`;
-  return { choice: autoChoice(got.pin.ids), config: cfg, modelLine, notes: [...notes, probeLine(got.pin)] };
+  return { choice: autoChoice(got.pin.ids), config: cfg, modelLine, skipped, notes: [...notes, ...pinSkippedLines(others), probeLine(got.pin)] };
 }
 
 /**
@@ -423,9 +431,10 @@ export function peekAuto({ stateDir, config, zdr }) {
   if (!read.pin) return { choice: null, config: cfg, modelLine: 'model: auto (not picked yet)' };
   if (!zdr) return { choice: autoChoice(read.pin.ids), config: cfg, modelLine: `model: auto -> ${read.pin.ids[0]} (pinned ${pinDate(read.pin)})` };
   const r = usePin(read.pin, zdr, cfg, null);
-  if (r) return { choice: r.choice, config: cfg, modelLine: r.modelLine };
-  const reason = screenIds([read.pin.ids[0]], zdr, cfg, null)[0].reason;
-  return { choice: null, config: cfg, modelLine: `model: auto (pinned ids not usable: ${read.pin.ids[0]}: ${reason}; the next job picks again)` };
+  if (r) return { ...r, config: cfg };
+  const skipped = screenIds(read.pin.ids, zdr, cfg, null).map(({ id, reason }) => ({ id, reason }));
+  const [first, ...others] = skipped;
+  return { choice: null, config: cfg, skipped, notes: pinSkippedLines(others), modelLine: `model: auto (pinned ids not usable: ${first.id}: ${first.reason}; the next job picks again)` };
 }
 
 // The pin for check-config and the model table, offline.

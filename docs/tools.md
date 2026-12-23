@@ -225,17 +225,28 @@ first 20 lines of the result framed as `--- untrusted model output ---` … `---
 (`--- source text (masked) ---` for grep). Refs show the place of their line:
 `L123 (p.12)`, `L40 (slide 3)`. The full text stays in the results store; read it with
 `eyes_result`.
+The header lists unusable IDs and their reasons. A fallback can be too small for
+some of the primary model's planned chunks. The dry run reports the same facts
+where available, and the saved status carries them forward.
 Examples are in [checks](checks.md).
 
 ## `eyes_result`
 
-`{id, offset?, limit?, grep?, check?, source?, full?, cancel?}`.
+`{id, offset?, limit?, grep?, around?, check?, source?, full?, cancel?}`.
 
 - A bare id gives the status (`running`, `done`, `failed`, `cancelled`,
   `interrupted`) and the header.
 - `offset`/`limit` pages through the stored result, at most 200 lines and 16 KB per
   call.
 - `grep` returns matching lines with their numbers.
+- `around: N` (1 to 20) adds masked source context to the selected `extract`
+  result lines. It marks quoted lines with `>`, merges touching windows and shows
+  document places, filtered gaps, folded repeats and reasons for rejected quotes.
+  The full answer fits within 200 lines and 16 KiB, including its frame. An
+  oversized first window is clipped and the quote takes priority over its
+  neighbours. `next offset` advances by result lines, or by matches with `grep`.
+  This uses saved excerpts or source copies and makes no model call. If excerpt
+  storage fails, the header warns and the result remains available by offset.
 - `check: true` returns the check summary and the items that are not `ok` (bad,
   flagged, partial, not in input, quote mismatch, bad ref, value not in quote, null,
   conflict, failed), each text field cut to 200 characters. `check: "all"` returns every
@@ -244,15 +255,16 @@ Examples are in [checks](checks.md).
   extracted, masked text numbered exactly as the model saw it, with its markers.
   `offset` is the line number in that source; `grep` searches it. Framed as
   `--- source text (masked) ---`. Kept for every file that is not plain text, every
-  URL, and every input of a `schema` job; see [source copies](results.md#source-copies).
+  URL, and every input of a `schema` job. For plain-text `extract` jobs, `source`
+  directs you to `around` for the stored excerpts. See [source copies](results.md#source-copies).
 - Lines longer than 400 characters are cut in paged and grep views with
   ` … (+N chars)`; `full: true` shows them whole (the 16 KB cap still applies).
 - `cancel: true` aborts a running job.
 
 **Line numbers are 1-based everywhere.** `offset` starts at 1 (the default), and page
 ranges, grep numbers and `next offset` equal the `result_line` of the check report, so
-`{id, offset: <result_line>, limit: 1}` shows the line a check item points to. To check
-a quote, use the item's ref: `{id, source: "<name>", offset: <line>, limit: 3}`.
+`{id, offset: <result_line>, limit: 1}` shows the line a check item points to. To
+check an extract quote, use `{id, offset: <result_line>, limit: 1, around: 3}`.
 
 Results are files, so ids survive restarts; a job cut by a restart reports
 `interrupted`.
@@ -275,7 +287,14 @@ local budget state; the runtime line (`runtime: Node <version>; proxy: <state>`,
 the application when the Node is built into one, such as Claude Desktop; the proxy with
 where it came from and its login masked); `key source:` (`env CHEAP_EYES_OPENROUTER_KEY`, `stored file <path> (from
 the sign-in)` or `none`; never the key); the key's status from OpenRouter (`limit`,
-`limit_remaining`, `limit_reset`, `usage_daily`). `models: true` adds the
+`limit_remaining`, `limit_reset`, `usage_daily`). Without `models: true`, each
+alias with an unusable ID gets a line naming the reason and the current usable
+ID, using the cached model lists. If the account list is unavailable, the report
+still shows known ZDR and price exclusions and says account blocks were not
+checked. `models: true` adds the
 [model table](models.md#choosing-models), starting with the default alias per mode or
-the pin with its probes; `candidates: {min_context, max_price_in}` adds up to 10 cheap
-ZDR models not in your settings that your account may use.
+the pin with its probes. It also shows all-time job charges by model and provider,
+including calls, tokens, cost and the blended USD price per million input and output
+tokens for measured charges. Estimates have separate rows. Legacy records without
+a model split keep their full cost and tokens once. `candidates: {min_context,
+max_price_in}` adds up to 10 cheap ZDR models your account may use.

@@ -8,7 +8,7 @@ import { launcherProxyPlan, PROXY_ENV, rerun, restartStdio, settingsProxyOf, swi
 import { CappedLedger, DEFAULT_SUITE, loadSuite, renderMarkdown, runBench, suiteRoots } from './bench.js';
 import { ledgerFor } from './budget.js';
 import { checkConfig, rootsSummary } from './check-config.js';
-import { findSettingsFile, loadConfig, PLACEHOLDER_RE, resolveReadRoots } from './config.js';
+import { extractChunkBytesWarning, findSettingsFile, loadConfig, PLACEHOLDER_RE, resolveReadRoots } from './config.js';
 import { bindDescription, DEFAULT_HOST, startHttp } from './http.js';
 import { OpenRouter } from './openrouter.js';
 import { startMaintenance } from './maintenance.js';
@@ -63,7 +63,7 @@ Usage:
   cheap-eyes models --pick             with no models in the settings: probe candidates
                                        now and pin the pick (paid calls)
   cheap-eyes bench [--suite DIR] [--models a,b] [--modes extract,schema] [--repeat N]
-                   [--out FILE] [--max-usd USD]
+                   [--out FILE] [--max-usd USD] [--sort price|none]
                                        run a suite with expected answers through eyes_run;
                                        Markdown table to stdout, JSON to --out
   cheap-eyes --version | --help
@@ -77,6 +77,8 @@ function configErrorText(e) {
 // Shared start: results dir, warnings for missing roots, housekeeping.
 async function prepareServer(loaded) {
   fs.mkdirSync(loaded.resultsDir, { recursive: true });
+  const chunkWarning = extractChunkBytesWarning(loaded.config.max_extract_chunk_bytes);
+  if (chunkWarning) console.error(`cheap-eyes: ${chunkWarning}`);
   for (const r of await resolveReadRoots(loaded.config.read_roots)) {
     if (r.kind === 'missing') console.error(`cheap-eyes: warning: read root missing: ${r.given} (${r.error})`);
   }
@@ -219,6 +221,10 @@ function setCommand(rest) {
     if (r.list.unchanged.length) out.push(`already in ${key}: ${r.list.unchanged.join(', ')}`);
   } else if (r.list?.op === '--remove') out.push(`removed from ${key}: ${r.list.changed.join(', ')}`);
   out.push(r.removed ? `${key} removed from ${r.file}` : `${key} = ${shownValue(key, r.value, maskProxyUrl)} written to ${r.file}`);
+  if (key === 'max_extract_chunk_bytes') {
+    const chunkWarning = extractChunkBytesWarning(r.value);
+    if (chunkWarning) out.push(chunkWarning);
+  }
   if (!target.source.startsWith('user config')) out.push(`${r.file} is the settings file in force here (${target.source})${hit ? '' : '; it was created'}`);
   for (const p of missingFolders(key, r.list ? r.list.changed : r.value)) out.push(`warning: folder does not exist: ${p} (written anyway)`);
   if (key === 'read_roots' && r.list?.op === '--add' && !r.list.wasSet) {
@@ -349,6 +355,7 @@ async function benchCommand(rest) {
         repeat: { type: 'string' },
         out: { type: 'string' },
         'max-usd': { type: 'string' },
+        sort: { type: 'string', default: 'price' },
       },
     }).values;
   } catch (e) {
@@ -359,6 +366,7 @@ async function benchCommand(rest) {
   const repeat = opts.repeat === undefined ? 1 : Number(opts.repeat);
   const maxUsd = opts['max-usd'] === undefined ? null : Number(opts['max-usd']);
   const modes = list(opts.modes);
+  if (!['price', 'none'].includes(opts.sort)) return usageError('--sort must be price or none');
   if (!Number.isInteger(repeat) || repeat < 1) return usageError('--repeat must be a positive integer');
   if (maxUsd !== null && !(maxUsd > 0)) return usageError('--max-usd must be a positive number');
   if (modes && modes.some((m) => !MODES.includes(m))) return usageError(`--modes: one of ${MODES.join(', ')}`);
@@ -401,7 +409,7 @@ async function benchCommand(rest) {
   fs.mkdirSync(loaded.resultsDir, { recursive: true });
   const ledger = new CappedLedger(ledgerFor(loaded.stateDir.path), maxUsd);
   const started = new Date().toISOString();
-  const report = await runBench({ suite, models, modes, repeat, ledger, run: (args) => eyesRun(args, ctx, { ledger }), log: (m) => console.error(`cheap-eyes bench: ${m}`) });
+  const report = await runBench({ suite, models, modes, repeat, ledger, sort: opts.sort, run: (args, routing) => eyesRun(args, ctx, { ledger, ...routing }), log: (m) => console.error(`cheap-eyes bench: ${m}`) });
   const full = { suite: suite.dir, started, finished: new Date().toISOString(), models, modes: modes ?? null, repeat, max_usd: maxUsd, ...report };
   console.log(renderMarkdown(full));
   if (opts.out) fs.writeFileSync(opts.out, JSON.stringify(full, null, 2) + '\n');

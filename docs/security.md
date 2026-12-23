@@ -202,7 +202,13 @@ same way. Who can open the two files:
   (inheritance off)` on Windows, `this user only (mode 600)` elsewhere.
 
 Only these two files are restricted this way. The rest of the state folder (results,
-source copies, the usage log) keeps the access list of its folder. Anyone who can read
+source copies, quote excerpts, the usage log) keeps the access list of its folder.
+Plain-text `extract` jobs save only the masked lines the job kept within 20 source
+lines of each checked quote, with the original line numbers and fold ranges.
+`eyes_result around` reads these excerpts locally, or uses existing masked copies
+for documents and URLs. The excerpts follow the result's retention and size limits.
+
+Anyone who can read
 the key file can spend on the key up to its OpenRouter limit. A key made by the sign-in
 has no limit (OpenRouter's sign-in cannot set one): set one at openrouter.ai → Keys.
 

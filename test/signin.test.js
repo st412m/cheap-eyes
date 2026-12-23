@@ -206,7 +206,9 @@ test('the browser answer: the key is stored owner-only, the next call uses it, a
   // Who can open the key file: on Windows the real access list (src/file-access.js).
   assert.match(cfg.text, process.platform === 'win32' ? /^key file: {7}this user and SYSTEM only \(inheritance off\)$/m : /^key file: {7}this user only \(mode 600\)$/m);
 
-  const outputs = [first, stats, again, r.header, cfg.text, ...s.logs, ...fs.readdirSync(s.ctx.resultsDir).map((n) => fs.readFileSync(path.join(s.ctx.resultsDir, n), 'utf8'))];
+  const files = fs.readdirSync(s.ctx.resultsDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile()).map((entry) => fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'));
+  const outputs = [first, stats, again, r.header, cfg.text, ...s.logs, ...files];
   for (const o of outputs) assert.ok(!o.includes(STUB_KEY), `key found in: ${o.slice(0, 200)}`);
   assert.ok(!fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8').includes(STUB_KEY));
   assert.deepEqual(s.logs, [`cheap-eyes: OpenRouter sign-in done; key stored in ${keyPath(s.stateDir)}`]);
