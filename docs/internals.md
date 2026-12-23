@@ -19,7 +19,8 @@ For every `eyes_run` call:
    [read roots and paths](security.md#read-roots-and-paths)), or URLs fetched behind
    the [address guard](security.md#url-fetch).
 2. **Read.** The format is detected from the content by the doclines package. Plain
-   text: UTF-8 or UTF-16 (by BOM), lines as in the file. Every other format: extracted
+   text: UTF-8, UTF-16 (by BOM) or the configured charset fallback, with lines as in
+   the file. Every other format: extracted
    to lines in a worker thread with a timeout, normalised, section markers kept (see
    [formats](formats.md)).
    Original line numbers are kept; then an optional line range (`file.log#L100-L400`),
@@ -38,8 +39,10 @@ For every `eyes_run` call:
 5. **Call** `POST https://openrouter.ai/api/v1/chat/completions` with Zero Data
    Retention required (`provider: {zdr: true, data_collection: "deny", sort: "price"}`)
    and prompt compression off. The cheapest eligible endpoint is tried first, with or
-   without a price cap, and may be slower than other endpoints. Retries on 429/5xx,
-   then the next model id of the alias. A chunk
+   without a price cap, and may be slower than other endpoints. Bench runs can omit
+   the sort. Network failures, HTTP 408, 429 and 5xx are retried before moving to
+   the next eligible model. A local timeout skips directly to the fallback.
+   The timeout covers both headers and body. A chunk
    cut by `finish_reason: "length"` in `extract`, `edits` or `schema` is split in two
    and retried once. Mode `grep` stops before this step.
 6. **Check** the answer against the lines that were in that chunk (see

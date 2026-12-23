@@ -95,10 +95,11 @@ in $1 / out $4 when it is not set. With a cap in force:
 - the budget reservation uses the highest ZDR price of the id, but not more than the
   cap.
 
-Every request asks OpenRouter to try the cheapest eligible ZDR endpoint first
+By default requests ask OpenRouter to try the cheapest eligible ZDR endpoint first
 (`provider.sort: "price"`), with or without a price cap. It can be slower than other
 endpoints, and most calls for a model may go to one provider. The cheapest endpoint
-can serve a quantized version of the model.
+can serve a quantized version of the model. `cheap-eyes bench --sort none` omits
+this request for benchmark runs.
 
 `cheap-eyes set max_price_usd_per_mtok 0.5 2` sets both halves; `.in` and `.out` change
 one half of an existing cap. Without a cap, named models run on any ZDR endpoint at its
@@ -122,7 +123,9 @@ that call fails, availability is shown as unknown and no id is treated as blocke
 
 Per call the server takes the first id of the alias (or the pin) that is not blocked by
 the account, has a ZDR endpoint, fits the chunk and fits the price cap; blocked ids are
-skipped without a model call, and if a call fails after retries it tries the next id.
+skipped without a model call. A retryable failure moves to the next eligible id
+after retries, while a local timeout moves there immediately, even after response
+headers have arrived.
 No usable id is an error with the reason, never a silent downgrade. When every id is
 blocked, the error names them: *blocked by the account's guardrails or privacy
 settings — allow it at openrouter.ai → Guardrails*.
@@ -183,8 +186,10 @@ With cheap models a job costs fractions of a cent.
 - **`daily_budget_usd`** (default 1.0 USD per UTC day) is the second line. Before each
   model call the server reserves the worst case (estimated input tokens × input price
   plus `max_tokens` × output price) and refuses when spent + reserved would pass the
-  budget; afterwards it settles to the real `usage.cost`. Parallel chunks and async
-  jobs cannot overshoot together. The ledger lives inside one server process: two
+  budget. It settles to `usage.cost` when available, or estimates the charge from
+  token counts. A failed attempt that may have reached the provider, such as a timeout
+  or dropped connection, is counted at an estimated prompt cost. Parallel chunks and
+  async jobs share the same reservations. The ledger lives inside one server process: two
   stdio sessions each keep their own, which is why the key limit is the ceiling.
 - Probes of the pick count against the budget like jobs; `eyes_stats` shows them on a
   line of their own.

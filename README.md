@@ -35,12 +35,10 @@ flagged L9 as `bad`. The agent sees that before it relies on the answer.
 
 - **The model has no tools.** It can't open files, browse or call anything. It sees
   only the numbered lines cheap-eyes chose to send.
-- **Secrets are masked before anything leaves your machine.** Passwords, AWS access
-  key ids, Slack tokens and other keys become `[token]`, `[key]` and so on, in the
-  files and in the task. Numeric token counters such as `token_count` stay readable.
-  Any UUID becomes `[uuid]`, and any 32-character hex string, including an MD5 hash,
-  becomes `[id]`. A string of mixed-case letters and digits that is 28–40 characters
-  long becomes `[token]`; masking too much is preferred over sending a key.
+- **Secret masking runs before each model call.** It covers passwords in settings
+  and command lines, API keys, service tokens, cookies, webhook URLs and signed URL
+  signatures in the input and task. Patterns catch only recognized forms.
+  [Secret masking](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md#secret-masking)
 - **Only Zero Data Retention providers.** Those are providers that don't store your
   prompts. cheap-eyes talks only to OpenRouter and asks for them on every call.
 - **Every quote and line reference is checked mechanically** against the lines that
@@ -277,7 +275,7 @@ in the environment, folders are mounted under `/input`, and the log shows the co
 path once:
 
 ```sh
-docker run -d --name cheap-eyes -p 127.0.0.1:3400:3400 -e CHEAP_EYES_OPENROUTER_KEY=<OPENROUTER_KEY> -v cheap-eyes-data:/data -v /home/me/notes:/input/notes:ro ghcr.io/st412m/cheap-eyes:0.4.2
+docker run -d --name cheap-eyes -p 127.0.0.1:3400:3400 -e CHEAP_EYES_OPENROUTER_KEY=<OPENROUTER_KEY> -v cheap-eyes-data:/data -v /home/me/notes:/input/notes:ro ghcr.io/st412m/cheap-eyes:0.5.0
 ```
 
 `compose.example.yaml` is the same for Compose.
@@ -386,7 +384,8 @@ Prompts you might type (the files must lie inside your `read_roots`):
 - *"Use eyes_run in schema mode on /home/me/docs/tender.pdf: customer, maximum price,
   deadline, and the list of items with quantities."*
 
-What each check catches and misses:
+Ask to "show the lines around each quote" to get masked extract context with
+`eyes_result` and `around`. See what each mode verifies in
 [checks](https://github.com/st412m/cheap-eyes/blob/main/docs/checks.md).
 
 ## When to use cheap-eyes and when grep
@@ -397,14 +396,21 @@ which blocks contain X, a list by a field, a value in a table — and for files 
 about 30 KB, grep, a ranged read or code is cheaper and more reliable. That is why
 spreadsheets are not read at all.
 
-On a benchmark of 2026-09-30 with independent ground truth:
+On 2026-12-23, with 180 KB chunks, price routing, reasoning off and a price cap of
+$1 input / $4 output per million tokens:
 
-- An 887 KB log archive, task "everything about power": recall 96 %, precision 100 %,
-  $0.08, about 12k tokens of the agent's context instead of about 227k for reading it
-  whole.
-- A structural task over Home Assistant automations ("who sends to Telegram"):
-  precision 41 % with a green check. The check catches invented lines, not wrongly
-  chosen ones.
+- In an 887 KB log archive, for "everything about power supply and outages",
+  `deepseek/deepseek-v4.1-flash` found 97 and 100 of 100 expected lines in two
+  runs, with two lines outside the expected and allowed sets in each. The first
+  run cost about $0.03 and the second cost less with provider caching. The
+  answers were about 16,000 tokens each, compared with about 230,000 for the file.
+  `qwen/qwen3.6-35b-a3b` found 76 of 100 in one run.
+- In an 892 KB source file, DeepSeek found 43 to 70 of 80 lines with a `throw`
+  statement across five runs. Use grep for exact patterns like this.
+
+These are a few runs on one file of each kind. Results vary by model and file.
+On 2026-09-30 a structural task over Home Assistant automations ("who sends to
+Telegram") gave 41% precision with a green check. A real line can still be irrelevant.
 
 A snippet for `CLAUDE.md` or your Claude settings:
 
@@ -418,10 +424,10 @@ To compare models on your own documents, run
 ## Tools
 
 - `eyes_run` — does the job and returns a short, checked header.
-- `eyes_result` — reads a stored result: pages, grep, the check report, the source text
-  the model was given; cancels a running job.
-- `eyes_stats` — spend today and all time, your key's status; on request, the model
-  table.
+- `eyes_result` — pages or greps a result, reads the check report or saved source,
+  shows masked quote context with `around`, or cancels a running job.
+- `eyes_stats` — spending, key status and skipped model IDs with reasons. Set
+  `models: true` for the model table and paid prices by model and provider.
 
 Inputs and outputs: [tools](https://github.com/st412m/cheap-eyes/blob/main/docs/tools.md).
 
@@ -461,7 +467,10 @@ With cheap models a job costs fractions of a cent. Your key's own daily limit on
 OpenRouter is the real ceiling. On top of that, `daily_budget_usd` (default $1 a day)
 stops calls before they would go over, and a job whose expected cost is above
 `confirm_over_usd` (default $0.25) is refused with the estimate until the agent repeats
-it with `confirm: true`, so it can ask you first. `dry_run` shows the estimate. More:
+it with `confirm: true`. `dry_run` shows the estimate, using the filtered input size
+to estimate extract output. A timeout moves the chunk to an eligible fallback if
+available, and its estimated prompt cost counts toward the daily budget.
+`eyes_stats {models: true}` reports the blended paid price per million tokens.
 [models and spending](https://github.com/st412m/cheap-eyes/blob/main/docs/models.md).
 
 ## Limitations
@@ -480,6 +489,9 @@ it with `confirm: true`, so it can ask you first. `dry_run` shows the estimate. 
   document URL over 10 MB are refused likewise, never truncated; a URL served as plain
   text is streamed like a file. See
   [file size limits](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#file-size-limits).
+- **Chunks are read separately.** The model can miss connections between distant
+  lines. For extract, adjust
+  [`max_extract_chunk_bytes`](https://github.com/st412m/cheap-eyes/blob/main/docs/configuration.md#extract-chunk-size).
 - **No reduce pass for `draft`.** With several chunks, each chunk's notes come back
   under their own header.
 - **The hook covers Claude Code's `Read` tool only.** Shell commands are not
@@ -513,8 +525,7 @@ More: [troubleshooting](https://github.com/st412m/cheap-eyes/blob/main/docs/trou
 - The model gets no tools; everything it returns is framed as untrusted output.
 - Only files inside `read_roots` are read, after resolving symlinks; `.env*`, keys,
   `secrets.yaml`, databases and `.git` are always refused.
-- Secrets are masked before anything leaves the machine; model calls go only to
-  `openrouter.ai`, with Zero Data Retention required.
+- Model calls go only to `openrouter.ai`, with Zero Data Retention required.
 - URLs in a job are fetched by the server with private and local addresses refused,
   also against DNS rebinding.
 - The server writes nowhere outside its own state folder unless you opt into export.

@@ -88,9 +88,11 @@ A URL in `files` is fetched by the server; the agent never sees the raw page.
   here, but it is best effort: the proxy may resolve differently. A name that does not
   resolve locally is left to the proxy. With a proxy set and an older Node, URL fetches
   are refused rather than sent around the proxy.
-- **Limits:** `url_timeout_s` for the whole fetch, `max_url_bytes` counted while
-  streaming and after decompression, an allowlist of content types (see
-  [tools](tools.md#url-input)).
+- **Limits:** Pages and documents read whole use `url_timeout_s` for the whole
+  fetch and `max_url_bytes` after decompression. For streamed plain text, the
+  timeout applies to response headers and each gap between chunks, and
+  `max_scan_bytes` caps the body. An allowlist limits content types.
+  [URL input](tools.md#url-input)
 - **What is kept:** the fetched text is masked like a file. The full URL (every query
   value masked) and the final URL after redirects go to the sources index of the
   result; the usage log holds the host and the size only.
@@ -157,10 +159,12 @@ secret. Existing masks such as `[token]` or `<SECRET>` stay as they are.
 - **PEM blocks** → `[key]`.
 - **Your own patterns** from `mask.extra_patterns` → `[token]`.
 
-Masking is pattern-based. A password in prose without a literal colon or equals
-sign can pass through, including when the separator is written as `%3D` or
-`\u003d`. The same applies to credentials in `.netrc` and values passed to a
-function in a script. Email addresses and phone numbers are outside masking.
+Masking is pattern-based. A bare `pass: value`, a Redis configuration line such as
+`requirepass value` or a backticked key in a Markdown table can leave the value
+readable. Shell defaults in free text and passwords in prose can pass too,
+including when the separator is written as `%3D` or `\u003d`. The same applies to
+credentials in `.netrc` and values passed to a function in a script. Email addresses
+and phone numbers are outside masking.
 Add custom rules with `mask.extra_patterns` and audit with `dry_run`.
 
 ## Key storage

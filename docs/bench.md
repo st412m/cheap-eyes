@@ -124,7 +124,8 @@ Summed over all runs of a model (or provider):
   fields.
 - **conflicts** = conflicts caught, over conflicts expected.
 - **grep exact** = grep cases with the exact match count.
-- cost (from `usage.cost`), tokens in / out, seconds.
+- cost (recorded charges and estimates for calls that may have been billed),
+  tokens in / out, seconds.
 
 The Answers table lists the provider for each case, model and repetition. The
 provider comes from OpenRouter's response. A run with several providers lists them
@@ -140,4 +141,4 @@ with, write the truth independently of any model (by reading the documents, not 
 correcting a model's answer), keep `null` fields for facts the documents do not hold,
 and run every model you consider with `--repeat 2` or more. Recall and precision show
 different failures — a model can quote only real lines (high precision) and still
-miss half of what was asked (low recall). Costs come from OpenRouter's `usage.cost`.
+miss half of what was asked (low recall).

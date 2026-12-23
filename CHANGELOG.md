@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.5.0 — 2026-12-23
+
+### Fixed
+
+- **Secrets in more everyday formats are now masked.** All earlier versions could
+  send secrets in these forms to the model with some or all of the value still readable:
+
+  - Assignments such as `PGPASSWORD`, `MQTT_PASS` and `smtpPass`, Russian labels,
+    YAML blocks under the newly recognized keys, and defaults such as
+    `${VAR:-value}` under secret keys.
+  - Passwords in `curl -u`, MySQL-family commands, `sshpass -p`, Docker and Podman
+    login, Redis CLI authentication, and values separated by a space from flags
+    such as `--password` and `--token`.
+  - `Cookie` and `Set-Cookie` values, secret XML elements and HTML or XML values
+    identified by a `name` or `key` attribute, Markdown table cells and emphasized
+    keys, and secrets in JSON escaped in logs.
+  - Recognized tokens from GitLab, PyPI, npm, Hugging Face, Docker, DigitalOcean,
+    Stripe, Slack apps and additional Slack token forms, Google, SendGrid, Yandex
+    Cloud, Sentry, HashiCorp Vault, Grafana, Tailscale, Atlassian, Notion, Figma,
+    Postman, Shopify, Databricks, Pulumi, Terraform Cloud, 1Password, Groq and xAI,
+    plus age secret keys, Slack and Discord webhook URLs, signed URL signatures,
+    Azure Storage account keys, and bcrypt, Unix crypt, Apache apr1 and Argon2 hashes.
+
+  If you sent a file containing a secret in one of these forms through an earlier
+  version, rotate that secret. A bare `pass: value`, `requirepass value`, backticked
+  Markdown table labels, secrets in prose and other forms can still pass through.
+  See [Secret masking](docs/security.md#secret-masking).
+- **Interrupted model responses are handled even after the response starts.**
+  On timeout the server tries an eligible fallback model if one is available.
+  A dropped connection is retried. The estimated prompt cost counts toward the
+  daily budget, where a failed read of the response body previously counted as $0.
+- **Spending by model no longer double-counts jobs.** New jobs split charges between
+  the models that incurred them. Old jobs with several models and no breakdown
+  are counted once without a per-model split.
+- **FB2 books with a DOCTYPE are recognized as books.** The document reader
+  skips the declaration when extracting their text.
+- **The document reader updates `domutils` to 4.1.2** to address a high-severity
+  advisory in the dependency tree locked for this repository.
+
+### Changed
+
+- **Large extracts are read in pieces of about 180 KB.** In the log archive
+  benchmark the model found 97 and 100 of 100 expected lines in two runs.
+  Both attempts to read the archive as a single piece timed out. Raise
+  [`max_extract_chunk_bytes`](docs/configuration.md#extract-chunk-size) if the task
+  needs to connect distant parts of a file and the model has room for larger pieces.
+- **Extract results are easier to scan.** The merged answer omits per-piece
+  `NOT IN INPUT` lines and quotes of blank source lines. If every piece reports
+  no matches, the result says `NOT IN INPUT` once. The header flags pieces
+  where the model repeatedly gave the same lines. An identical bad line is kept
+  once per piece, with a repeat count in the check report.
+- **Extract cost estimates use the size of the text kept after filters.** The
+  smaller expected output allowance avoids unnecessary `confirm_over_usd` prompts.
+  Tasks asking for most lines can still cost as much as the high estimate, and
+  extra calls can add to it.
+- **Plain-text extracts keep masked context around checked quotes** in the local
+  results store. [Privacy policy](PRIVACY.md#what-it-keeps-on-your-computer)
+- **The standalone Docker image uses Node.js 22.24.0.**
+
+### Added
+
+- **Read the lines around a quote.** Use `eyes_result` with `around: N` to show
+  up to 20 masked source lines on each side of a checked extract quote.
+- **See what you paid by model and provider.** `eyes_stats {models: true}` shows
+  recorded charges and the blended price per million input and output tokens.
+- **See why a model in an alias was skipped.** Job headers and `eyes_stats` name
+  unavailable IDs and their reasons. Job headers also flag models that cannot
+  handle some of the planned pieces.
+- **A warning for very small extract chunks.** A setting below 10,000 bytes
+  can generate many paid requests.
+- **Compare provider routing in benchmarks.** `cheap-eyes bench --sort none`
+  omits the request to sort by price. The report names the providers that
+  answered each run.
+
 ## 0.4.2 — 2026-12-17
 
 ### Fixed

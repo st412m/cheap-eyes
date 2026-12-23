@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.0 — 2026-12-23
+
+### Fixed
+
+- **Secrets in more everyday formats are now masked.** All earlier versions
+  could send these secrets to the model with some or all of the value still
+  readable: prefixed and compound keys, shell defaults under secret keys,
+  Russian labels and YAML blocks under the newly recognized keys, passwords
+  in curl, MySQL-family commands, sshpass, Docker and Podman login, Redis CLI
+  and spaced secret flags, cookies, secret XML elements and HTML or XML value
+  attributes, Markdown tables and emphasized keys, escaped JSON, additional
+  service tokens, webhook URLs, signed URL signatures, Azure Storage account
+  keys and password hashes. If you sent a file with a secret in one of these
+  forms through an earlier version, rotate it. Bare `pass: value`,
+  `requirepass value`, backticked table labels, secrets in prose and other
+  forms can still pass through. See the list of tokens and limits in
+  [Secret masking](https://github.com/st412m/cheap-eyes/blob/main/docs/security.md#secret-masking).
+- **Interrupted model responses are handled even after the response starts.**
+  Timeouts move on to an eligible fallback if available, dropped connections
+  are retried, and the estimated prompt cost counts toward the daily budget.
+- **Spending by model no longer double-counts jobs.** Old jobs without a
+  breakdown keep their total once.
+- **FB2 books with a DOCTYPE are read as books.** The document reader skips the
+  declaration and also receives a security update.
+
+### Changed
+
+- **Large extracts are read in pieces of about 180 KB.** Adjust
+  `max_extract_chunk_bytes` in the app options if a task needs to connect distant
+  parts of a file. The app warns below 10,000 bytes. Merged results omit quotes of
+  blank source lines and per-piece no-match messages, and the header flags pieces with
+  excessive repetition. Repeated bad lines are kept once per piece.
+- **Extract cost estimates use the size of the filtered input.** This avoids
+  unnecessary confirmations when a job is expected to return only a few lines.
+- **The app uses Home Assistant base image `3.24-2026.11.1`.**
+
+### Added
+
+- **Read the lines around a quote.** `eyes_result` with `around: N` shows saved
+  masked context around checked extract quotes, including from plain text.
+- **See model availability and what you paid.** The job header and `eyes_stats`
+  explain why models were skipped. `eyes_stats {models: true}` shows paid prices
+  by model and provider.
+
 ## 0.4.2 — 2026-12-17
 
 ### Fixed

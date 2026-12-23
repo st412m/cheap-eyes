@@ -117,7 +117,10 @@ end) does not fit the day's budget. Mode `grep` costs nothing and never needs it
 
 ### A chunk cut short
 
-When a model stops a chunk on `finish_reason: "length"` in `extract`, `edits` or
+If the model response times out, including while its body is being read, the
+server moves the chunk to an eligible fallback if available. A dropped connection
+is retried. Estimated prompt charges for these failed calls count toward the daily
+budget. When a model stops a chunk on `finish_reason: "length"` in `extract`, `edits` or
 `schema`, the server splits that chunk in two by lines (with the usual 5-line
 overlap) and runs both halves once. A half that is cut again is marked truncated. The
 header says `re-split after truncation: N chunk(s)`; the cut answer is dropped, its
@@ -214,7 +217,7 @@ item is dropped as a duplicate only when its values and its refs are the same, s
 rows on different lines stay separate. An answer that is not JSON gets one repair (text outside the
 outer braces cut, trailing commas removed); if it still fails, the chunk is `failed` in
 the check report, never dropped silently. The result is the merged JSON in a
-` ```json ` block. Per-field checks are described in [checks](checks.md#schema).
+` ```json ` block. Per-field checks are described in [checks](checks.md#schema--fields-with-refs-and-quotes).
 
 ### The header
 

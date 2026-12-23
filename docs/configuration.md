@@ -182,7 +182,7 @@ Four limits, each refused with its own message (never truncated):
 
 - `max_scan_bytes` (1 GiB): plain text (logs, notes, CSV, JSON) without a UTF-16 BOM: a
   local file, or a URL served as one of the text types listed in
-  [tools](tools.md#urls). The server reads it as a stream, line by line, and applies
+  [tools](tools.md#url-input). The server reads it as a stream, line by line, and applies
   `grep`, `time` and a `#L` range while reading: only the kept lines are held, and a
   range stops the reading after its last line. Refusal: `file over max_scan_bytes`;
   for a URL `URL refused: <host> sent more than max_scan_bytes`, as soon as the body
@@ -304,7 +304,7 @@ cheap-eyes models [--candidates [--min-context N] [--max-price-in USD]]
                             model table from OpenRouter (USD per 1M tokens)
 cheap-eyes models --pick    with no models in the settings: probe candidates and pin the pick
 cheap-eyes bench [--suite DIR] [--models a,b] [--modes extract,schema] [--repeat N]
-                 [--out FILE] [--max-usd USD]
+                 [--out FILE] [--max-usd USD] [--sort price|none]
                             run a suite with expected answers; see bench.md
 ```
 
