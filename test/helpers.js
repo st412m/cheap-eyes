@@ -41,6 +41,35 @@ export const CLI = path.join(import.meta.dirname, '..', 'src', 'cli.js');
 const NO_NETWORK = pathToFileURL(path.join(import.meta.dirname, 'fixtures', 'no-network.mjs')).href;
 export const CLI_ARGS = ['--import', NO_NETWORK, CLI];
 
+export function watchStderr(child) {
+  let text = '';
+  child.stderr.on('data', (b) => (text += b));
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  const waitFor = (pattern) => new Promise((resolve, reject) => {
+    function cleanup() {
+      clearTimeout(timer);
+      child.stderr.off('data', check);
+      child.off('close', failed);
+    }
+    function check() {
+      const match = pattern.exec(text);
+      if (!match) return;
+      cleanup();
+      resolve(match);
+    }
+    function failed() {
+      cleanup();
+      reject(new Error(`did not see ${pattern} on stderr: ${text}`));
+    }
+    const timer = setTimeout(failed, 30_000);
+    child.stderr.on('data', check);
+    child.once('close', failed);
+    check();
+    if (child.stderr.closed) failed();
+  });
+  return { stderr: () => text, waitFor, closed };
+}
+
 // A ZIP of stored (uncompressed) entries: local headers, central directory, end record.
 export function storedZip(entries) {
   const locals = [];

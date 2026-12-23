@@ -335,7 +335,7 @@ export async function runBench({ suite, models, modes, repeat = 1, sort = 'price
           });
         } catch (e) {
           if (!(e instanceof InputError) && !(e instanceof BudgetError)) throw e;
-          Object.assign(row, { status: 'failed', error: e.message, provider: 'unknown', cost: Number(/spent \$([\d.]+)/.exec(e.message)?.[1] ?? 0), tokens_in: 0, tokens_out: 0, seconds: (Date.now() - t0) / 1000 });
+          Object.assign(row, { status: 'failed', error: e.message, provider: 'unknown', cost: e.jobCost ?? 0, tokens_in: 0, tokens_out: 0, seconds: (Date.now() - t0) / 1000 });
         }
         runs.push(row);
         log(`${row.status === 'done' ? 'ok ' : 'ERR'} ${c.id} ${row.model} #${rep}${row.error ? `: ${row.error}` : ''}`);

@@ -14,7 +14,7 @@ import { loadConfig, parseConfig } from '../src/config.js';
 import { applySetting, SETTABLE, writeSetting } from '../src/set.js';
 import { eyesStats } from '../src/stats.js';
 import { launcherProxyPlan, settingsProxyOf, switchOnInProcess } from '../src/stdio-proxy.js';
-import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, tmpDir, watchStderr, writeJson } from './helpers.js';
 
 const FAKE_PROXY = 'http://FAKE-login:FAKE-pass@proxy.test:3128'; // fake, scan-secrets:allow
 const MASKED = 'http://***:***@proxy.test:3128';
@@ -178,8 +178,7 @@ test('the stdio server switches the https_proxy setting on at start and shows it
   const preload = pathToFileURL(path.join(import.meta.dirname, 'fixtures', 'proxy-runtime.mjs')).href;
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...isolatedEnv(d, { HOME: d, USERPROFILE: d, CHEAP_EYES_STATE_DIR: path.join(d, 'state'), CHEAP_EYES_CONFIG: cfg, FIXTURE_PROXY_RUNTIME: 'fake-global-proxy' }) };
   const child = spawn(process.execPath, ['--import', preload, ...CLI_ARGS, d], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  let stderr = '';
-  child.stderr.on('data', (c) => (stderr += c));
+  const output = watchStderr(child);
   const pending = new Map();
   createInterface({ input: child.stdout }).on('line', (l) => {
     const m = JSON.parse(l);
@@ -189,7 +188,7 @@ test('the stdio server switches the https_proxy setting on at start and shows it
   const request = (method, params) =>
     new Promise((resolve, reject) => {
       const n = ++id;
-      const t = setTimeout(() => reject(new Error(`timeout; stderr: ${stderr}`)), 15000);
+      const t = setTimeout(() => reject(new Error(`timeout; stderr: ${output.stderr()}`)), 15000);
       pending.set(n, (m) => (clearTimeout(t), resolve(m)));
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n');
     });
@@ -198,12 +197,11 @@ test('the stdio server switches the https_proxy setting on at start and shows it
     const r = await request('tools/call', { name: 'eyes_stats', arguments: {} });
     const text = r.result.content[0].text;
     assert.match(text, /^runtime: Node \S+; proxy: HTTPS_PROXY set \(from https_proxy in .*config\.json, switched on in this process\): http:\/\/\*\*\*:\*\*\*@proxy\.test:3128$/m);
-    assert.match(stderr, /fixture: setGlobalProxyFromEnv called; NODE_USE_ENV_PROXY=1/);
-    assert.ok(!text.includes('FAKE-pass') && !stderr.includes('FAKE-pass'));
+    assert.ok(!text.includes('FAKE-pass'));
   } finally {
-    await new Promise((resolve) => {
-      child.once('exit', resolve);
-      child.stdin.end();
-    });
+    child.stdin.end();
+    await output.closed;
   }
+  assert.match(output.stderr(), /fixture: setGlobalProxyFromEnv called; NODE_USE_ENV_PROXY=1/);
+  assert.ok(!output.stderr().includes('FAKE-pass'));
 });

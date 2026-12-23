@@ -19,7 +19,7 @@ import { clearCatalogCache } from '../src/openrouter.js';
 import { eyesRun } from '../src/run.js';
 import { eyesStats } from '../src/stats.js';
 import { launcherProxyPlan, restartStdio, switchOnInProcess } from '../src/stdio-proxy.js';
-import { CLI_ARGS, isolatedEnv, nodeHasEnvProxy, tmpDir } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, nodeHasEnvProxy, tmpDir, watchStderr } from './helpers.js';
 
 const PLACEHOLDER_KEY = '${user_config.openrouter_key}';
 
@@ -206,10 +206,9 @@ test('restartStdio: a child that cannot start, or ends before it answers, leaves
 
 function startCli(env, args = [], nodeArgs = []) {
   const child = spawn(process.execPath, [...nodeArgs, ...CLI_ARGS, ...args], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
-  let stderr = '';
+  const output = watchStderr(child);
   const nonJson = [];
   const pending = new Map();
-  child.stderr.on('data', (d) => (stderr += d));
   createInterface({ input: child.stdout }).on('line', (line) => {
     let msg;
     try {
@@ -224,19 +223,18 @@ function startCli(env, args = [], nodeArgs = []) {
   const request = (method, params) =>
     new Promise((resolve, reject) => {
       const n = ++id;
-      const t = setTimeout(() => reject(new Error(`timeout on ${method}; stderr: ${stderr}`)), 15000);
+      const t = setTimeout(() => reject(new Error(`timeout on ${method}; stderr: ${output.stderr()}`)), 15000);
       pending.set(n, (m) => {
         clearTimeout(t);
         resolve(m);
       });
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n');
     });
-  const stop = () =>
-    new Promise((resolve) => {
-      child.once('exit', (code) => resolve(code));
-      child.stdin.end();
-    });
-  return { request, stop, stderr: () => stderr, nonJson };
+  const stop = () => {
+    child.stdin.end();
+    return output.closed;
+  };
+  return { request, stop, stderr: output.stderr, waitFor: output.waitFor, nonJson };
 }
 
 const INIT = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } };
@@ -248,10 +246,6 @@ function launcherEnv(d, extra) {
 const PROXY_RUNTIME = ['--import', pathToFileURL(path.join(import.meta.dirname, 'fixtures', 'proxy-runtime.mjs')).href];
 const FAKE_PROXY = 'http://FAKE-login:FAKE-pass@127.0.0.1:9'; // fake, scan-secrets:allow
 
-const waitFor = async (srv, re) => {
-  for (let i = 0; i < 100 && !re.test(srv.stderr()); i++) await new Promise((r) => setTimeout(r, 50));
-};
-
 test('stdio on a Node without setGlobalProxyFromEnv starts again through the proxy; stdin and stdout pass through this process', async () => {
   const d = tmpDir();
   const srv = startCli(launcherEnv(d, { CHEAP_EYES_HTTPS_PROXY: FAKE_PROXY, FIXTURE_PROXY_RUNTIME: 'no-global-proxy' }), [d], PROXY_RUNTIME);
@@ -260,7 +254,7 @@ test('stdio on a Node without setGlobalProxyFromEnv starts again through the pro
     assert.equal(init.result.serverInfo.name, 'cheap-eyes');
     const list = await srv.request('tools/list', {});
     assert.deepEqual(list.result.tools.map((t) => t.name).sort(), ['eyes_result', 'eyes_run', 'eyes_stats']);
-    await waitFor(srv, /on stdio/);
+    await srv.waitFor(/on stdio[^\n]*\n/);
     assert.match(srv.stderr(), /cheap-eyes: Node \S+ has no http\.setGlobalProxyFromEnv: starting again through the proxy in CHEAP_EYES_HTTPS_PROXY/);
     assert.match(srv.stderr(), /on stdio; .*; Node \S+; proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, in a restarted process\)/);
     assert.doesNotMatch(srv.stderr(), /UNDICI-EHPA/);
@@ -278,7 +272,7 @@ test('stdio on a Node with setGlobalProxyFromEnv switches the proxy on in the sa
     await srv.request('initialize', INIT);
     const r = await srv.request('tools/call', { name: 'eyes_stats', arguments: {} });
     assert.match(r.result.content[0].text, /^runtime: Node \S+; proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\): http:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:9$/m);
-    await waitFor(srv, /on stdio/);
+    await srv.waitFor(/on stdio[^\n]*\n/);
     assert.match(srv.stderr(), /fixture: setGlobalProxyFromEnv called; NODE_USE_ENV_PROXY=1/);
     assert.doesNotMatch(srv.stderr(), /starting again/);
     assert.match(srv.stderr(), /on stdio; .*; proxy: HTTPS_PROXY set \(from CHEAP_EYES_HTTPS_PROXY, switched on in this process\)/);
@@ -316,7 +310,7 @@ test('stdio with an empty or unfilled CHEAP_EYES_HTTPS_PROXY serves directly; a 
     const srv = startCli(launcherEnv(d, { CHEAP_EYES_HTTPS_PROXY: v }), [d]);
     try {
       await srv.request('initialize', INIT);
-      await waitFor(srv, /on stdio/);
+      await srv.waitFor(/on stdio[^\n]*\n/);
       assert.doesNotMatch(srv.stderr(), /starting again through the proxy/, JSON.stringify(v));
       assert.match(srv.stderr(), /; proxy: direct$/m);
     } finally {

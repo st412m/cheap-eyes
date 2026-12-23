@@ -481,10 +481,10 @@ test('lock content: pid, host and time of the holder; removed afterwards', async
 test('lock of a process that is gone (same machine) is taken over at once', async () => {
   const s = setup();
   const lock = lockFile(s, { pid: deadPid(), host: os.hostname(), at: new Date().toISOString() });
-  const t0 = Date.now();
-  const got = await underPickLock(s.stateDir, null, async () => NEW_PIN, { waitMs: 10_000 });
+  const got = await underPickLock(s.stateDir, null, async () => NEW_PIN, {
+    sleep: () => assert.fail('a dead process should not hold the lock'),
+  });
   assert.deepEqual(got, { pin: NEW_PIN, picked: true });
-  assert.ok(Date.now() - t0 < 2000, `no waiting: ${Date.now() - t0} ms`);
   assert.equal(fs.existsSync(lock), false);
 });
 

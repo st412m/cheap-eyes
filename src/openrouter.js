@@ -67,22 +67,30 @@ export class OpenRouter {
       if (!this.key) throw new ApiError(noKeyText(this.env), { status: 401 });
       headers.authorization = `Bearer ${this.key}`;
     }
-    const signals = [signal, timeoutMs ? AbortSignal.timeout(timeoutMs) : null].filter(Boolean);
+    const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined;
+    const requestSignal = signal && timeout ? AbortSignal.any([signal, timeout]) : signal ?? timeout;
     let res;
+    let text;
     try {
       res = await this.fetchImpl(url(path), {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signals.length ? AbortSignal.any(signals) : undefined,
+        signal: requestSignal,
         redirect: 'error',
       });
+      text = await res.text();
     } catch (e) {
       if (signal?.aborted) throw new ApiError('cancelled', { status: 0, errorType: 'cancelled' });
-      const what = e?.name === 'TimeoutError' ? `timed out after ${Math.round(timeoutMs / 1000)} s` : safeErrorText(e?.message ?? e);
-      throw new ApiError(`${method} ${path}: ${what}`, { status: 0, errorType: e?.name === 'TimeoutError' ? 'timeout' : 'network' });
+      if (e?.name === 'TimeoutError' || (timeout?.aborted && requestSignal.reason === timeout.reason)) {
+        const after = timeoutMs ? ` after ${Math.round(timeoutMs / 1000)} s` : '';
+        throw new ApiError(`${method} ${path}: timed out${after}`, { errorType: 'timeout' });
+      }
+      const message = String(e?.message ?? e);
+      const detail = safeErrorText(this.key ? message.replaceAll(this.key, '[token]') : message);
+      const what = res ? `connection interrupted while reading the response: ${detail}` : detail;
+      throw new ApiError(`${method} ${path}: ${what}`, { errorType: 'network' });
     }
-    const text = await res.text();
     let json = null;
     try {
       json = text ? JSON.parse(text) : null;

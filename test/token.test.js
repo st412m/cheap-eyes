@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { connectionLines, replaceToken, resolveToken, tokenPath } from '../src/token.js';
-import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, tmpDir, watchStderr, writeJson } from './helpers.js';
 
 const ENV_TOKEN = 'FAKE-env-token-0123456789abcdefghijklmn';
 const FILE_TOKEN = 'FAKE-file-token-0123456789abcdefghijklm';
@@ -132,29 +132,28 @@ test('token command: warns when env CHEAP_EYES_HTTP_TOKEN overrides the saved to
   assert.match(shown.stderr, /warning: env CHEAP_EYES_HTTP_TOKEN is set and overrides the token saved in /);
 });
 
-async function startServe(env) {
+async function startServe(env, { generated = false } = {}) {
   const child = spawn(process.execPath, [...CLI_ARGS, 'serve', '--http', '--port', '0'], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env } });
-  let stderr = '';
+  const output = watchStderr(child);
   let stdout = '';
-  child.stderr.on('data', (b) => (stderr += b));
   child.stdout.on('data', (b) => (stdout += b));
-  for (let i = 0; i < 300 && !/on http 127\.0\.0\.1:\d+/.test(stderr); i++) await new Promise((r) => setTimeout(r, 50));
-  // Let the whole start write arrive.
-  await new Promise((r) => setTimeout(r, 200));
-  const port = Number(/on http 127\.0\.0\.1:(\d+)/.exec(stderr)?.[1]);
-  return {
-    port,
-    out: () => stdout + stderr,
-    stop: async () => {
-      child.kill();
-      await new Promise((r) => child.once('exit', r));
-    },
+  const stop = async () => {
+    child.kill();
+    await output.closed;
   };
+  try {
+    const [, port] = await output.waitFor(/on http 127\.0\.0\.1:(\d+)[^\n]*\n/);
+    if (generated) await output.waitFor(/shown once; `cheap-eyes token` shows it again\r?\n/);
+    return { port, out: () => stdout + output.stderr(), stop, waitFor: output.waitFor };
+  } catch (e) {
+    await stop();
+    throw e;
+  }
 }
 
 test('serve --http without a token generates one, shows it once, serves with it; a restart keeps it and does not print it', async () => {
   const s = setup();
-  const first = await startServe(s.env);
+  const first = await startServe(s.env, { generated: true });
   let token;
   try {
     token = fs.readFileSync(tokenPath(s.state), 'utf8').trim();
@@ -167,24 +166,23 @@ test('serve --http without a token generates one, shows it once, serves with it;
     assert.equal(out.split(token).length - 1, 2, 'the token appears exactly in the two lines');
     const res = await fetch(`http://127.0.0.1:${first.port}/mcp`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream', connection: 'close' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } } }),
     });
     assert.equal(res.status, 200);
-    await fetch(`http://127.0.0.1:${first.port}/mcp`, { method: 'POST', headers: { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' }, body: '{}' });
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(first.out().split(token).length - 1, 2, 'request logs never carry the token');
+    await res.text();
+    const denied = await fetch(`http://127.0.0.1:${first.port}/mcp`, { method: 'POST', headers: { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk', connection: 'close' }, body: '{}' });
+    assert.equal(denied.status, 401);
+    await first.waitFor(/http POST 401[^\n]*\n/);
   } finally {
     await first.stop();
   }
+  assert.equal(first.out().split(token).length - 1, 2, 'request logs never carry the token');
   const second = await startServe(s.env);
-  try {
-    assert.match(second.out(), /on http 127\.0\.0\.1:\d+/);
-    assert.ok(!second.out().includes(token), second.out());
-    assert.ok(!second.out().includes('new HTTP token'), second.out());
-  } finally {
-    await second.stop();
-  }
+  await second.stop();
+  assert.match(second.out(), /on http 127\.0\.0\.1:\d+/);
+  assert.ok(!second.out().includes(token), second.out());
+  assert.ok(!second.out().includes('new HTTP token'), second.out());
   assert.equal(fs.readFileSync(tokenPath(s.state), 'utf8').trim(), token, 'the restart kept the token');
   const check = run(['check-config'], s.env);
   assert.ok(!(check.stdout + check.stderr).includes(token), 'check-config never prints the token');

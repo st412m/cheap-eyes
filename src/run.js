@@ -420,6 +420,10 @@ function confirmOrRefuse(args, estimate, config) {
 
 // ---- model calls ----
 
+function clientTimedOut(e) {
+  return e?.status === 0 && e.errorType === 'timeout';
+}
+
 function isRetryable(e) {
   return e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
 }
@@ -480,6 +484,7 @@ async function runChunk(chunk, plan, run) {
   const tried = [];
   const failures = new Map(); // id → the last error OpenRouter answered for it
   for (const cand of candidates) {
+    if (clientTimedOut(failures.get(cand.id))) continue;
     const maxTokens = chunkOutputLimit(cand, chunk, requested, cand === plan.primary ? plan.primary.maxTokens : undefined);
     if (!maxTokens) continue;
     tried.push(cand.id);
@@ -503,6 +508,7 @@ async function runChunk(chunk, plan, run) {
         if (!(e instanceof ApiError) || e.errorType === 'cancelled') throw e;
         lastErr = e;
         failures.set(cand.id, e);
+        if (clientTimedOut(e)) break;
         if (isRetryable(e) && attempt < retries) {
           await sleep(backoffMs(attempt, e.retryAfter));
           continue;
@@ -534,7 +540,10 @@ async function runChunk(chunk, plan, run) {
   }
   if (lastErr) {
     const each = [...failures].map(([id, e]) => `${id}: ${chatFailureText(e, config.max_price_usd_per_mtok)}`).join('; ');
-    throw new ApiError(`all ids failed (${tried.join(', ')}): ${each}${choice.hint ? ` - ${choice.hint}` : ''}`, { status: lastErr.status, errorType: lastErr.errorType });
+    const timeoutHint = [...failures.values()].some(clientTimedOut)
+      ? ' - Reduce max_extract_chunk_bytes for extract, narrow the input with grep or time, or increase timeout_s.'
+      : '';
+    throw new ApiError(`all ids failed (${tried.join(', ')}): ${each}${timeoutHint}${choice.hint ? ` - ${choice.hint}` : ''}`, { status: lastErr.status, errorType: lastErr.errorType });
   }
   throw new InputError(`no id of ${choice.label} fits chunk ${chunk.index}`);
 }
@@ -813,7 +822,10 @@ export async function eyesRun(args, ctx, deps = {}) {
   if (res.status !== 'done') {
     const spent = res.rec.cost > 0 ? `; spent $${res.rec.cost.toFixed(6)}${costNote(res.rec)}` : '';
     const again = res.rec.error === 'http_401' && keyInfo.source === 'file' ? `\n\n${await refusedKeyText(ctx, deps)}` : '';
-    throw new InputError(`${res.error} - result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result${again}`);
+    throw new InputError(
+      `${res.error} - result ${res.id} saved as ${res.status} with ${res.outs.length}/${res.rec.chunks} chunk(s)${spent}; read it with eyes_result${again}`,
+      { jobCost: res.rec.cost },
+    );
   }
   return res;
 }

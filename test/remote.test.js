@@ -72,7 +72,7 @@ test('over HTTP the tools run as a remote server', async () => {
   const missing = path.join(root, 'client-only.log');
   const res = await fetch(`http://127.0.0.1:${server.address().port}/private_${TOKEN}/mcp`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18' },
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', connection: 'close' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'eyes_run', arguments: { mode: 'grep', files: [missing], grep: { pattern: 'x' } } } }),
   });
   const text = await res.text();

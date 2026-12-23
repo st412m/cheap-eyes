@@ -2,12 +2,14 @@
 // budget reservation, usage log hygiene, error text, eyes_stats. No real network.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import { once } from 'node:events';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { Ledger } from '../src/budget.js';
 import { parseConfig } from '../src/config.js';
-import { candidates, capMaxTokens, maxPriceOf, pricingFor, screenIds, summarizeZdr, worstCaseCost } from '../src/models.js';
-import { clearCatalogCache, OpenRouter, safeErrorText } from '../src/openrouter.js';
+import { candidates, capMaxTokens, maxPriceOf, pricingFor, promptCost, screenIds, summarizeZdr, worstCaseCost } from '../src/models.js';
+import { ApiError, clearCatalogCache, OpenRouter, safeErrorText } from '../src/openrouter.js';
 import { buildRequestBody, eyesRun, FRAME_CLOSE, FRAME_OPEN, neutralize } from '../src/run.js';
 import { eyesStats } from '../src/stats.js';
 import { tmpDir } from './helpers.js';
@@ -261,7 +263,7 @@ test('4xx other than 404/429 is not retried and fails the job with a clipped, ma
   assert.equal(safeErrorText('x'.repeat(900)).length, 500);
 });
 
-test('network errors and timeouts are retried like 5xx', async () => {
+test('network errors before headers are retried like 5xx', async () => {
   const s = setup();
   const f = write(path.join(s.root, 'a.md'), 'alpha\n');
   let n = 0;
@@ -272,6 +274,143 @@ test('network errors and timeouts are retried like 5xx', async () => {
   });
   await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock));
   assert.equal(n, 2);
+});
+
+test('a timeout before headers goes straight to the fallback model', async () => {
+  const s = setup();
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const mock = mockFetch((body) => {
+    if (body.model === 'v/a') throw new DOMException('timeout', 'TimeoutError');
+    return chatOk(body.model, 'L1| alpha');
+  });
+  const sleeps = [];
+  const r = await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock, { sleep: async (ms) => sleeps.push(ms) }));
+  assert.deepEqual(mock.chats().map((c) => c.body.model), ['v/a', 'v/b']);
+  assert.deepEqual(sleeps, []);
+  assert.equal(r.rec.failed_attempts, 1);
+  assert.equal(s.ledger.spent, r.rec.cost);
+});
+
+test('a duplicate alias entry does not retry an id that timed out', async () => {
+  const s = setup({ models: { fast: { ids: ['v/a', 'v/a', 'v/b'] } } });
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const mock = mockFetch((body) => {
+    if (body.model === 'v/a') throw new DOMException('timeout', 'TimeoutError');
+    return chatOk(body.model, 'L1| alpha');
+  });
+  const r = await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock));
+  assert.deepEqual(mock.chats().map((c) => c.body.model), ['v/a', 'v/b']);
+  assert.equal(r.rec.failed_attempts, 1);
+});
+
+test('the prompt estimate from a timeout can leave too little budget for fallback', async () => {
+  const s = setup();
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const mock = mockFetch(() => { throw new DOMException('timeout', 'TimeoutError'); });
+  const args = { task: 't', mode: 'extract', files: [f], max_tokens: 300 };
+  const dry = await eyesRun({ ...args, dry_run: true }, s.ctx, deps(s, mock));
+  const promptTokens = dry.job.chunks[0].promptTokens;
+  const prices = summarizeZdr(ZDR_LIST);
+  const cap = s.config.max_price_usd_per_mtok;
+  const fallback = pricingFor(prices.get('v/b'), cap);
+  const fallbackReservation = worstCaseCost(fallback, promptTokens, args.max_tokens);
+  s.config.daily_budget_usd = fallbackReservation + promptCost(pricingFor(prices.get('v/a'), cap), promptTokens) / 2;
+  await refused(eyesRun(args, s.ctx, deps(s, mock)), /daily budget exceeded/);
+  const rec = JSON.parse(fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8'));
+  assert.ok(fallbackReservation + rec.cost > s.config.daily_budget_usd);
+  assert.deepEqual(mock.chats().map((c) => c.body.model), ['v/a']);
+  assert.equal(s.ledger.spent, rec.cost);
+  assert.equal(s.ledger.reserved, 0);
+});
+
+test('a timeout after HTTP 200 is saved with the prompt estimate and recovery advice', async (t) => {
+  const s = setup({ timeout_s: 1, models: { fast: { ids: ['v/a'] } } });
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const server = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write(' ');
+  }).listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, 'listening');
+  let headersRead = 0;
+  const mock = mockFetch();
+  const fetch = async (url, init) => {
+    if (String(url) !== CHAT) return mock.fetch(url, init);
+    const res = await globalThis.fetch(`http://127.0.0.1:${server.address().port}`, {
+      ...init, headers: { ...init.headers, connection: 'close' },
+    });
+    if (res.status === 200) headersRead++;
+    return res;
+  };
+  await refused(eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, { fetch })), /timed out after 1 s.*max_extract_chunk_bytes.*grep.*time.*timeout_s/);
+  const raw = fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8');
+  const rec = JSON.parse(raw);
+  const { header } = JSON.parse(fs.readFileSync(path.join(s.ctx.resultsDir, `${rec.result_id}.check.json`), 'utf8'));
+  assert.equal(headersRead, 1);
+  assert.equal(rec.error, 'timeout');
+  assert.equal(rec.failed_attempts, 1);
+  assert.equal(rec.cost_estimated, true);
+  assert.ok(rec.cost > 0);
+  assert.equal(s.ledger.spent, rec.cost);
+  assert.equal(s.ledger.reserved, 0);
+  assert.deepEqual(rec.billing, [{ model: 'v/a', provider: null, type: 'failed attempt estimate', calls: 1, tokens_in: 0, tokens_out: 0, cost: rec.cost }]);
+  assert.match(header, /timed out after 1 s/);
+  assert.match(header, /estimated: 1 failed attempt\(s\) at prompt cost/);
+  assert.ok(!(header + raw).includes(KEY));
+  t.diagnostic(header);
+  t.diagnostic(raw.trim());
+});
+
+test('a dropped connection after headers is retried and adds the prompt estimate', async () => {
+  const s = setup();
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const mock = mockFetch((body, n) => n === 1
+    ? new Response(new ReadableStream({ pull: () => { throw new TypeError('terminated'); } }))
+    : chatOk(body.model, 'L1| alpha', { cost: 0 }));
+  const r = await eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock));
+  assert.deepEqual(mock.chats().map((c) => c.body.model), ['v/a', 'v/a']);
+  assert.equal(r.rec.failed_attempts, 1);
+  assert.equal(r.rec.billing.find((row) => row.type === 'failed attempt estimate').cost, r.rec.cost);
+  assert.ok(r.rec.cost > 0);
+  assert.equal(s.ledger.spent, r.rec.cost);
+});
+
+test('cancellation while reading the body keeps cancelled status and charges the prompt estimate', async () => {
+  const s = setup();
+  const f = write(path.join(s.root, 'a.md'), 'alpha\n');
+  const controller = new AbortController();
+  const mock = mockFetch(() => ({
+    async text() {
+      controller.abort();
+      throw new DOMException('aborted', 'AbortError');
+    },
+  }));
+  await refused(eyesRun({ task: 't', mode: 'extract', files: [f] }, s.ctx, deps(s, mock, { signal: controller.signal })), /cancelled/);
+  const rec = JSON.parse(fs.readFileSync(path.join(s.stateDir, 'usage.jsonl'), 'utf8'));
+  assert.equal(rec.status, 'cancelled');
+  assert.equal(rec.failed_attempts, 1);
+  assert.ok(rec.cost > 0);
+  assert.equal(s.ledger.spent, rec.cost);
+  assert.equal(s.ledger.reserved, 0);
+  assert.equal(mock.chats().length, 1);
+});
+
+test('a broken key status response reports the connection error without the key', async () => {
+  const key = 'fake-short-key';
+  const or = new OpenRouter({ key, fetch: async () => ({
+    async text() { throw new TypeError(`terminated: ${key}`); },
+  }) });
+  await assert.rejects(or.keyInfo(), (e) => {
+    assert.ok(e instanceof ApiError);
+    assert.equal(e.errorType, 'network');
+    assert.match(e.message, /^GET \/key: connection interrupted while reading the response/);
+    assert.ok(!e.message.includes(key));
+    return true;
+  });
 });
 
 // ---- result ----
@@ -803,7 +942,7 @@ test('failed attempts that may have reached the provider cost the prompt estimat
   assert.ok(/today .*: jobs 1, cost \$\d+\.\d+ \(1 job\(s\) with estimated cost\)/.test(stats), stats);
 });
 
-test('network errors and timeouts cost the prompt estimate; 4xx costs nothing', async () => {
+test('network errors cost the prompt estimate; 4xx costs nothing', async () => {
   const s = setup();
   const f = write(path.join(s.root, 'a.md'), 'alpha\n');
   let n = 0;

@@ -5,15 +5,14 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { serverInstructions } from '../src/server.js';
-import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, tmpDir, watchStderr, writeJson } from './helpers.js';
 
 // Minimal JSON-RPC client over the server's stdio.
 function startServer(env, cwd) {
   const child = spawn(process.execPath, CLI_ARGS, { cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
   const nonJson = [];
-  let stderr = '';
-  child.stderr.on('data', (d) => (stderr += d));
+  const output = watchStderr(child);
   createInterface({ input: child.stdout }).on('line', (line) => {
     let msg;
     try {
@@ -29,7 +28,7 @@ function startServer(env, cwd) {
   const request = (method, params) =>
     new Promise((resolve, reject) => {
       const id = next++;
-      const t = setTimeout(() => reject(new Error(`timeout on ${method}; stderr: ${stderr}`)), 10000);
+      const t = setTimeout(() => reject(new Error(`timeout on ${method}; stderr: ${output.stderr()}`)), 10000);
       pending.set(id, (m) => {
         clearTimeout(t);
         resolve(m);
@@ -37,12 +36,11 @@ function startServer(env, cwd) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   const notify = (method, params) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
-  const stop = () =>
-    new Promise((resolve) => {
-      child.on('exit', (code) => resolve(code));
-      child.stdin.end();
-    });
-  return { child, request, notify, stop, nonJson, stderr: () => stderr };
+  const stop = () => {
+    child.stdin.end();
+    return output.closed;
+  };
+  return { child, request, notify, stop, nonJson, stderr: output.stderr, waitFor: output.waitFor };
 }
 
 function setup() {
@@ -173,11 +171,6 @@ test('eyes_run reads an FB2 file with a DOCTYPE as book text', async () => {
   }
 });
 
-async function waitFor(srv, re) {
-  for (let i = 0; i < 200 && !re.test(srv.stderr()); i++) await new Promise((r) => setTimeout(r, 50));
-  assert.match(srv.stderr(), re);
-}
-
 test('stdio with a broken settings file starts in the setup state: tools listed, every call names the field and the action', async () => {
   const s = setup();
   const bad = writeJson(path.join(s.base, 'bad.json'), { read_roots: [s.root], max_filez: 3 });
@@ -236,7 +229,7 @@ test('stdio without a settings file starts with the project folder as the read r
   const srv = startServer(noFileEnv(base, { CLAUDE_PROJECT_DIR: proj }));
   try {
     await srv.request('initialize', INIT);
-    await waitFor(srv, /on stdio; settings file none; read roots: .* \(default: project folder\)/);
+    await srv.waitFor(/on stdio; settings file none; read roots: .* \(default: project folder\)/);
     assert.ok(srv.stderr().includes(`read roots: ${proj} (default: project folder)`), srv.stderr());
     const grep = await srv.request('tools/call', { name: 'eyes_run', arguments: { mode: 'grep', files: [path.join(proj, 'a.md')], grep: { pattern: 'hello' } } });
     assert.equal(grep.result.isError, undefined, JSON.stringify(grep.result));
@@ -264,7 +257,7 @@ test('stdio from the home folder: no default root, refusals and eyes_stats name 
   const srv = startServer(noFileEnv(base, { CLAUDE_PROJECT_DIR: home }));
   try {
     await srv.request('initialize', INIT);
-    await waitFor(srv, /read roots: none \(the project folder .* is not used as a default: it is the home directory\)/);
+    await srv.waitFor(/read roots: none \(the project folder .* is not used as a default: it is the home directory\)/);
     const r = await srv.request('tools/call', { name: 'eyes_run', arguments: { mode: 'grep', files: [path.join(home, 'a.md')], grep: { pattern: 'x' } } });
     assert.equal(r.result.isError, true);
     assert.match(r.result.content[0].text, /no read roots: file paths are refused .*URLs work\. To add its folder: the project folder .* is not used as a default \(it is the home directory\): open the client in a project folder, or run `cheap-eyes set read_roots --add \S+` and restart the server \(over stdio: restart the client\)\. Ask the user to add the folder; do not copy the file elsewhere to get around this\./);
@@ -286,11 +279,14 @@ test('stdio takes read roots as arguments; a bare word is still a command', asyn
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...noFileEnv(base) },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
-  let err = '';
-  child.stderr.on('data', (d) => (err += d));
-  for (let i = 0; i < 200 && !/on stdio/.test(err); i++) await new Promise((r) => setTimeout(r, 50));
-  child.stdin.end();
-  await new Promise((r) => child.on('exit', r));
+  const output = watchStderr(child);
+  try {
+    await output.waitFor(/on stdio[^\n]*\n/);
+  } finally {
+    child.stdin.end();
+    await output.closed;
+  }
+  const err = output.stderr();
   assert.ok(err.includes(`read roots: ${a}, ${path.join(base, 'gone')} (arguments)`), err);
   assert.match(err, /warning: read root missing: .*gone/);
 });

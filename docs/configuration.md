@@ -222,6 +222,14 @@ The value is in bytes. `set`, `check-config` and server startup warn below
 10,000 bytes because small chunks can create many paid calls.
 The fixed model-selection probe uses the standard target regardless of this setting.
 
+The default of 180,000 bytes suits logs and notes. Try 60,000 to 120,000 bytes
+for source code, where many short matches can sit close together. In tests with
+DeepSeek V4.1 Flash on one file of each kind (2 to 5 runs per tested size), the
+smaller chunks found an average of 65 to 69 of 80 matching code lines, versus 55
+at the default. They also returned 1 to 76 lines outside the expected set per run,
+versus 31 to 256 at the default. On the log, 90,000 and 120,000 bytes found an
+average of 93 and 92 of 100 matches, versus 98 at the default. Results vary by model.
+
 ### Charset of plain text
 
 Plain text read as a stream (local files and URLs served as text) is decoded so:

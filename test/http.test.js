@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import { parseConfig } from '../src/config.js';
 import { authorize, createHttpHandler, isLocalBind, MAX_REQUEST_BODY_BYTES, sameSecret, validateToken } from '../src/http.js';
 import { MAX_TOOL_INPUT_ELEMENTS, serverInstructions } from '../src/server.js';
-import { CLI_ARGS, isolatedEnv, tmpDir, writeJson } from './helpers.js';
+import { CLI_ARGS, isolatedEnv, tmpDir, watchStderr, writeJson } from './helpers.js';
 
 const TOKEN = 'FAKE-test-token-0123456789abcdefghijklmnop';
 const logs = [];
@@ -55,18 +55,23 @@ function raw(port, p, { host, origin, body = INIT } = {}) {
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     if (host) headers.host = host;
     if (origin) headers.origin = origin;
-    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers, agent: false }, (res) => {
       let text = '';
       res.on('data', (c) => (text += c));
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+      res.on('error', reject);
     });
     req.on('error', reject);
     req.end(JSON.stringify(body));
   });
 }
 
+function fetchLocal(url, init = {}) {
+  return fetch(url, { ...init, headers: { ...init.headers, connection: 'close' } });
+}
+
 async function rpc(p, body, headers = {}) {
-  const res = await fetch(base + p, {
+  const res = await fetchLocal(base + p, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -124,7 +129,7 @@ test('wrong path → bare 404 without WWW-Authenticate', async () => {
 
 test('/.well-known/oauth-* → 404, so clients never start OAuth', async () => {
   for (const p of ['/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp', '/.well-known/openid-configuration']) {
-    const res = await fetch(base + p);
+    const res = await fetchLocal(base + p);
     assert.equal(res.status, 404, p);
     assert.equal(res.headers.get('www-authenticate'), null, p);
   }
@@ -209,7 +214,7 @@ test('50 oversized requests in a row: every one gets the 413, none a reset', asy
   const body = JSON.stringify({ ...INIT, params: { ...INIT.params, pad: 'x'.repeat(MAX_REQUEST_BODY_BYTES) } });
   const statuses = [];
   for (let i = 0; i < 50; i++) {
-    const res = await fetch(`${base}/private_${TOKEN}/mcp`, {
+    const res = await fetchLocal(`${base}/private_${TOKEN}/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body,
@@ -230,6 +235,7 @@ test('Content-Length far over the limit → 413 at once, the body is not waited 
         port,
         path: `/private_${TOKEN}/mcp`,
         method: 'POST',
+        agent: false,
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': String(64 * 1024 * 1024) },
       },
       (res) => {
@@ -246,16 +252,16 @@ test('Content-Length far over the limit → 413 at once, the body is not waited 
 test('invalid JSON → 400 JSON-RPC parse error; requests without a body still reach the SDK', async () => {
   const p = `${base}/private_${TOKEN}/mcp`;
   const accept = 'application/json, text/event-stream';
-  const bad = await fetch(p, { method: 'POST', headers: { 'content-type': 'application/json', accept }, body: '{"jsonrpc":' });
+  const bad = await fetchLocal(p, { method: 'POST', headers: { 'content-type': 'application/json', accept }, body: '{"jsonrpc":' });
   assert.equal(bad.status, 400);
   const json = await bad.json();
   assert.equal(json.error.code, -32700);
   assert.equal(json.id, null);
-  const plain = await fetch(p, { method: 'POST', headers: { 'content-type': 'text/plain', accept }, body: '{}' });
+  const plain = await fetchLocal(p, { method: 'POST', headers: { 'content-type': 'text/plain', accept }, body: '{}' });
   assert.equal(plain.status, 415, 'a non-JSON Content-Type is still the SDK 415');
-  const del = await fetch(p, { method: 'DELETE', headers: { accept } });
+  const del = await fetchLocal(p, { method: 'DELETE', headers: { accept } });
   assert.equal(del.status, 405);
-  const get = await fetch(p, { method: 'GET', headers: { accept } });
+  const get = await fetchLocal(p, { method: 'GET', headers: { accept } });
   assert.equal(get.status, 405);
 });
 
@@ -455,12 +461,14 @@ test('serve --http has no default read root', async () => {
   fs.mkdirSync(proj);
   const env = isolatedEnv(path.join(dir, 'home'), { HOME: path.join(dir, 'home'), USERPROFILE: path.join(dir, 'home'), CHEAP_EYES_STATE_DIR: path.join(dir, 'state'), CHEAP_EYES_HTTP_TOKEN: TOKEN, CLAUDE_PROJECT_DIR: proj });
   const child = spawn(process.execPath, [...CLI_ARGS, 'serve', '--http', '--port', '0'], { cwd: proj, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env } });
-  let stderr = '';
-  child.stderr.on('data', (b) => (stderr += b));
-  for (let i = 0; i < 300 && !/on http/.test(stderr); i++) await new Promise((r) => setTimeout(r, 50));
-  child.kill();
-  await new Promise((r) => child.once('exit', r));
-  assert.match(stderr, /on http 127\.0\.0\.1:\d+ .*; settings file none; read roots: none; Node \S+; proxy: direct$/m);
+  const output = watchStderr(child);
+  try {
+    await output.waitFor(/on http 127\.0\.0\.1:\d+[^\n]*\n/);
+  } finally {
+    child.kill();
+    await output.closed;
+  }
+  assert.match(output.stderr(), /on http 127\.0\.0\.1:\d+ .*; settings file none; read roots: none; Node \S+; proxy: direct$/m);
 });
 
 test('serve --http starts, answers on the secret path, and logs neither token nor path', async () => {
@@ -471,31 +479,24 @@ test('serve --http starts, answers on the secret path, and logs neither token no
   const child = spawn(process.execPath, [...CLI_ARGS, 'serve', '--http', '--port', '0'], {
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env },
   });
-  let stderr = '';
-  child.stderr.on('data', (b) => (stderr += b));
+  const output = watchStderr(child);
   try {
-    const port = await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`no start line: ${stderr}`)), 15000);
-      child.stderr.on('data', () => {
-        const m = /on http 127\.0\.0\.1:(\d+)/.exec(stderr);
-        if (m) {
-          clearTimeout(t);
-          resolve(Number(m[1]));
-        }
-      });
-    });
-    const res = await fetch(`http://127.0.0.1:${port}/private_${TOKEN}/mcp`, {
+    const [, port] = await output.waitFor(/on http 127\.0\.0\.1:(\d+)[^\n]*\n/);
+    const res = await fetchLocal(`http://127.0.0.1:${port}/private_${TOKEN}/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify(INIT),
     });
     assert.equal(res.status, 200);
     assert.match(await res.text(), /"serverInfo":\{"name":"cheap-eyes"/);
-    await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' }, body: '{}' });
+    const denied = await fetchLocal(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { authorization: 'Bearer FAKE-wrong-token-0123456789abcdefghijk' }, body: '{}' });
+    assert.equal(denied.status, 401);
+    await output.waitFor(/http POST 401[^\n]*\n/);
   } finally {
     child.kill();
-    await new Promise((r) => child.once('exit', r));
+    await output.closed;
   }
+  const stderr = output.stderr();
   assert.ok(!stderr.includes(TOKEN), stderr);
   assert.ok(!stderr.includes('private_'), stderr);
   assert.match(stderr, /http POST 401/);

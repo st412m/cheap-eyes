@@ -252,8 +252,26 @@ test('bench: --max-usd stops the run at the next reservation and the report keep
   assert.equal(report.runs[0].status, 'done');
   assert.equal(report.runs[1].status, 'failed');
   assert.match(report.runs[1].error, /bench --max-usd \$0\.008 reached/);
+  assert.equal(report.runs[1].cost, 0, 'earlier bench spend does not belong to this job');
   assert.equal(s.chats.length, 1, 'the second call was never sent');
   assert.match(renderMarkdown({ suite: 'x', models: ['fast', 'slow'], repeat: 1, ...report }), /STOPPED: --max-usd[\s\S]*Failed runs:\n- log slow #1: /);
+});
+
+test('bench reports a failed job’s cost without including earlier daily spend', async () => {
+  const s = benchSetup();
+  Object.assign(s.ctx.config, { daily_budget_usd: 0.057, concurrency: 1, max_extract_chunk_bytes: 120 });
+  fs.mkdirSync(s.stateDir);
+  const usage = path.join(s.stateDir, 'usage.jsonl');
+  fs.writeFileSync(usage, JSON.stringify({ ts: new Date().toISOString(), tool: 'eyes_run', cost: 0.05 }) + '\n');
+  const ledger = new CappedLedger(new Ledger(s.stateDir), null);
+  const report = await runBench({
+    suite: s.suite, modes: ['extract'], models: ['fast'], ledger,
+    run: (args) => eyesRun(args, s.ctx, { key: KEY, fetch: s.fetch, ledger }),
+  });
+  assert.equal(report.runs[0].status, 'failed');
+  assert.match(report.runs[0].error, /daily budget exceeded: spent \$0\.0510/);
+  assert.equal(report.runs[0].cost, 0.001);
+  assert.equal(s.chats.length, 1);
 });
 
 test('bench can omit provider.sort and reports the provider for each answer', async () => {

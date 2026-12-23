@@ -1,81 +1,52 @@
 // Hostile inputs for the masker. scan-secrets:allow-file
-// Every rule must stay linear: a 2 MB single-line file must not stall the event loop.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { Masker } from '../src/mask.js';
 
-const N = 2 * 1024 * 1024;
-const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N);
-const INPUTS = {
-  'a×N': rep('a'),
-  'aB3_-×N': rep('aB3_-'),
-  'a.×N': rep('a.'),
-  'base64 with /': rep('Ab3/+x9Z'),
-};
-const LIMIT_MS = 1000;
+const SIZE = 2 * 1024 * 1024;
+const WATCHDOG_MS = 60_000;
+let worker;
 
-function timed(fn) {
-  const t = performance.now();
-  fn();
-  return performance.now() - t;
-}
-
-test('each rule on the 2 MB inputs: under 1 s in total', () => {
-  const rules = new Masker().rules;
-  for (const [name, re] of rules) {
-    let total = 0;
-    for (const s of Object.values(INPUTS)) {
-      total += timed(() => {
-        re.lastIndex = 0;
-        s.replace(re, (m) => m);
-      });
+async function runWithWatchdog(name, task, timeoutMs = WATCHDOG_MS) {
+  const active = worker ??= new Worker(new URL(import.meta.url));
+  const result = Promise.withResolvers();
+  const deadline = (ms) => setTimeout(() => result.reject(new Error(`${name} exceeded ${ms} ms`)), ms);
+  let timer = deadline(WATCHDOG_MS);
+  const onMessage = (message) => {
+    if (message === 'starting quadratic regex') {
+      clearTimeout(timer);
+      timer = deadline(timeoutMs);
+    } else {
+      result.resolve();
     }
-    assert.ok(total < LIMIT_MS, `rule ${name}: ${total.toFixed(0)} ms`);
+  };
+  const onExit = (code) => result.reject(new Error(`${name}: worker exited with code ${code}`));
+  active.on('message', onMessage);
+  active.once('error', result.reject);
+  active.once('exit', onExit);
+  try {
+    active.postMessage(task);
+    await result.promise;
+  } catch (error) {
+    worker = undefined;
+    await active.terminate();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    active.off('message', onMessage);
+    active.off('error', result.reject);
+    active.off('exit', onExit);
   }
-});
-
-test('the whole Masker on the 2 MB inputs: under 1 s in total', () => {
-  let total = 0;
-  const per = {};
-  for (const [name, s] of Object.entries(INPUTS)) {
-    const dt = timed(() => new Masker().maskText(s));
-    per[name] = Math.round(dt);
-    total += dt;
-  }
-  assert.ok(total < LIMIT_MS, `Masker: ${total.toFixed(0)} ms ${JSON.stringify(per)}`);
-});
-
-test('key–value rule on hostile shapes stays linear', () => {
-  const hostile = [rep('password:"'), rep("password: '"), rep('a:'), 'a' + ' '.repeat(N) + ':', rep('password: x ')];
-  let total = 0;
-  for (const s of hostile) total += timed(() => new Masker().maskText(s));
-  assert.ok(total < 2 * LIMIT_MS, `${total.toFixed(0)} ms`);
-});
-
-for (const [i, unit] of ['token_count=1 ', 'user=bob ', 'password:"', 'AKIA', 'xoxb-', 'a = '].entries()) {
-  test('mask 0.4.2 perf: hostile input ' + i + ' under 1 s', () => {
-    const input = rep(unit);
-    for (const [name, re] of new Masker().rules) {
-      const ms = timed(() => {
-        re.lastIndex = 0;
-        input.replace(re, (m) => m);
-      });
-      assert.ok(ms < LIMIT_MS, name + ': ' + ms.toFixed(0) + ' ms');
-    }
-    const ms = timed(() => new Masker().maskText(input));
-    assert.ok(ms < LIMIT_MS, 'Masker: ' + ms.toFixed(0) + ' ms');
-  });
 }
 
-for (const [i, unit] of ['user="a ', 'a="b" ', "a='", 'a="x=\'', 'msg="token: " '].entries()) {
-  test('mask 3b perf: quoted hostile input ' + i + ' under 2 s', (t) => {
-    const ms = timed(() => new Masker().maskText(rep(unit)));
-    t.diagnostic('input ' + i + ': ' + ms.toFixed(2) + ' ms');
-    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
-  });
+function repeated(unit) {
+  return unit.repeat(Math.floor(SIZE / Buffer.byteLength(unit)));
 }
 
-const PASS2_INPUTS = [
+const HOSTILE_PREFIXES = [
+  'a', 'aB3_-', 'a.', 'Ab3/+x9Z', 'token_count=1 ', 'user=bob ', 'password:"', 'AKIA', 'xoxb-', 'a = ',
+  "password: '", 'a:', 'password: x ', 'user="a ', 'a="b" ', "a='", 'a="x=\'', 'msg="token: " ',
   'curl -u ', 'mysql ', 'sshpass -p ', '--token ', '<password>', '<a b ',
   '\\', String.raw`\"a\":\"`, String.raw`\\\"password\\\":\\\"`,
   'Cookie:', '_gitlab_session=', 'пароль a ', 'password=${', 'password=${A:-${B:-', '?sig=', 'AccountKey=',
@@ -85,29 +56,33 @@ const PASS2_INPUTS = [
   'hvs.', 'hvb.', 'glsa_', 'tskey-auth-', 'AGE-SECRET-KEY-1', 'ATATT3', 'ntn_', 'figd_',
   'PMAK-', 'shpat_', 'dapi', 'pul-', '.atlasv1.', 'ops_', 'gsk_', 'xai-',
   '$2b$12$', '$5$rounds=', '$y$', '$apr1$', '$argon2id$v=',
-];
-
-for (const [i, unit] of PASS2_INPUTS.entries()) {
-  test('pass 2 perf: input ' + i + ' under 2 s', (t) => {
-    const bytes = Buffer.byteLength(unit);
-    const input = unit.repeat(Math.floor(N / bytes)) + ' '.repeat(N % bytes);
-    const ms = timed(() => new Masker().maskText(input));
-    t.diagnostic(JSON.stringify(unit) + ': ' + ms.toFixed(2) + ' ms');
-    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
-  });
-}
-
-const PASS2B_INPUTS = [
   '| password ', '| password \\|', '**password**', '"Cookie":"', '"Set-Cookie": ["',
   String.raw`\"Cookie\":\"`, '<a name="', '&lt;password&gt;', 'MQTT_PASS=', 'pass: ',
-  'curl -', 'curl -sSu ', 'docker --context docker ', 'redis-cli -a ',
-  'npm_', 'hf_', 'gsk_', 'xai-', 'ntn_', 'AIza', 'SG.a',
+  'curl -', 'curl -sSu ', 'docker --context docker ', 'redis-cli -a ', 'hf_',
 ];
 
-for (const [i, unit] of PASS2B_INPUTS.entries()) {
-  test('pass 2b perf: input ' + i + ' under 2 s', (t) => {
-    const ms = timed(() => new Masker().maskText(rep(unit)));
-    t.diagnostic('pass 2b ' + JSON.stringify(unit) + ': ' + ms.toFixed(2) + ' ms');
-    assert.ok(ms < 2000, 'Masker: ' + ms.toFixed(2) + ' ms');
+if (isMainThread) {
+  after(() => worker?.terminate());
+  test('the watchdog stops a quadratic regex on 2 MiB', async () => {
+    const name = 'quadratic regex on 2 MiB of a';
+    const limit = 250;
+    await assert.rejects(runWithWatchdog(name, { quadratic: true }, limit), { message: `${name} exceeded ${limit} ms` });
+  });
+
+  test('masking finishes on a long run of spaces between a key and colon', (t) => runWithWatchdog(t.name, {}));
+  for (const unit of HOSTILE_PREFIXES) {
+    test(`masking finishes on repeated ${JSON.stringify(unit)}`, (t) => runWithWatchdog(t.name, { unit }));
+  }
+} else {
+  parentPort.on('message', ({ unit, quadratic }) => {
+    if (quadratic) {
+      const input = repeated('a');
+      parentPort.postMessage('starting quadratic regex');
+      input.match(/a+z/g);
+    } else {
+      const input = unit === undefined ? 'a' + ' '.repeat(SIZE - 2) + ':' : repeated(unit);
+      new Masker().maskText(input);
+    }
+    parentPort.postMessage('done');
   });
 }

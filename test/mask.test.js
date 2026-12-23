@@ -395,7 +395,7 @@ const tokenShapes = [
 ];
 
 for (const [label, value] of tokenShapes) {
-  test('pass 2 token shape: ' + label, () => {
+  test('masks service token shape: ' + label, () => {
     for (const [before, after] of [['', ''], ['found ', ' here'], ['', ', ok'], ['key = ', ''], ['found ', '.']]) {
       const { out, counts } = mask(before + value + after);
       assert.equal(out, before + '[token]' + after);
@@ -463,14 +463,14 @@ const contextualCases = [
   ['legacy file key', 'token_file: PATH', 'token_file: [token]'],
 ];
 
-test('pass 2 provider masking preserves an existing mask with the same rule name', () => {
+test('provider masking preserves an existing mask with the same rule name', () => {
   const { out, counts } = mask('[provider_token] ' + overlappingProvider);
   assert.equal(out, '[provider_token] [token]');
   assert.deepEqual(counts, { provider_token: 1 });
 });
 
 for (const [label, input, expected, count = 1] of contextualCases) {
-  test('pass 2 context: ' + label, () => {
+  test('masks a secret in context: ' + label, () => {
     const { out, counts } = mask(input);
     assert.equal(out, expected);
     assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), count);
@@ -478,7 +478,7 @@ for (const [label, input, expected, count = 1] of contextualCases) {
 }
 
 for (const layers of [1, 2]) {
-  test('pass 2 escaped JSON: ' + layers + ' layers', () => {
+  test('masks an escaped JSON secret with ' + layers + ' layers', () => {
     const before = `{"password":"${fake}", "nested":{"api_key":345,"token":null,"token_count":12},"ok":true}`;
     const after = '{"password":"[token]", "nested":{"api_key":[token],"token":null,"token_count":12},"ok":true}';
     const { out, counts } = mask(escaped(before, layers));
@@ -487,7 +487,7 @@ for (const layers of [1, 2]) {
   });
 }
 
-test('pass 2 preserves placeholders, lookalikes and non-secret options', () => {
+test('masking preserves placeholders, lookalikes and non-secret options', () => {
   for (const line of [
     '--token-file PATH', '--password-file PATH', '--password <value>', '--token $TOKEN',
     '--password --other-flag', '--max-tokens 4096', '--token-count 12',
@@ -550,7 +550,7 @@ const pass2bCases = [
 ];
 
 for (const [label, input, expected, count = 1] of pass2bCases) {
-  test('pass 2b context: ' + label, () => {
+  test('masks a secret in markup, a header, or a command: ' + label, () => {
     const { out, counts } = mask(input);
     assert.equal(out, expected);
     assert.equal(Object.values(counts).reduce((sum, n) => sum + n, 0), count);
@@ -561,7 +561,7 @@ for (const [prefix, length, floor = length] of [
   ['npm_', 36], ['hf_', 34, 30], ['gsk_', 48, 44],
   ['xai-', 80, 76], ['ntn_', 46, 42], ['AIza', 35],
 ]) {
-  test('pass 2b longer token: ' + prefix, () => {
+  test('masks a longer token with prefix ' + prefix, () => {
     for (const size of new Set([floor, length, length + 1, length + 21])) {
       const { out, counts } = mask(j(prefix, 'a'.repeat(size)) + ', ready');
       assert.equal(out, '[token], ready');
@@ -570,7 +570,7 @@ for (const [prefix, length, floor = length] of [
   });
 }
 
-test('pass 2b longer SendGrid components', () => {
+test('masks longer SendGrid components', () => {
   for (const [first, second] of [[22, 43], [23, 43], [22, 44], [27, 55]]) {
     const { out, counts } = mask(j('SG.', 'a'.repeat(first), '.', 'b'.repeat(second)) + ', ready');
     assert.equal(out, '[token], ready');
@@ -578,7 +578,7 @@ test('pass 2b longer SendGrid components', () => {
   }
 });
 
-test('pass 2b preserves status and unrelated syntax', () => {
+test('masking preserves status and unrelated syntax', () => {
   for (const line of [
     '{"cookie": "opts"}', '{"set-cookie": ["opts", "[token]"]}',
     'curl -du user:example', 'curl -ou user:example', 'curl -ooutputu user:example',
@@ -596,12 +596,12 @@ test('pass 2b preserves status and unrelated syntax', () => {
   assert.equal(isSecretKey('pass'), false);
 });
 
-test('pass 2b bare pass stays readable after the corpus check', () => {
+test('bare pass stays readable', () => {
   const line = 'pass: ' + fake;
   assert.deepEqual(mask(line), { out: line, counts: {} });
 });
 
-test('pass 2 context and pass 2b YAML agree across maskText, entry and streaming', async (t) => {
+test('contextual and YAML masks agree across maskText, entry and streaming', async (t) => {
   const blocks = [
     'dbpassword: |', '  ' + fake, '  ' + fake + ' again',
     'MQTT_PASS: |', '  ' + fake, '  ' + fake + ' again',
@@ -644,7 +644,7 @@ test('pass 2 context and pass 2b YAML agree across maskText, entry and streaming
   assert.deepEqual(mask(blocks.join('\n')).counts, { kv_secret: 2 });
 });
 
-test('pass 2 differential preserves 0.4.2 masks on 20000 seeded lines', async (t) => {
+test('masking preserves 0.4.2 masks on 20000 seeded lines', async (t) => {
   const fixture = readFileSync(new URL('./fixtures/mask-0.4.2.txt', import.meta.url));
   const { Masker: Baseline } = await import('data:text/javascript;base64,' + fixture.toString('base64'));
   const old = new Baseline();
