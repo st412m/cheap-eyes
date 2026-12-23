@@ -51,7 +51,7 @@ options:
 schema:
   openrouter_key: password
   # Empty: generated on the first start and written back here; the server checks the length.
-  http_token: str? # scan-secrets:allow (a schema type, not a value)
+  http_token: password? # scan-secrets:allow (a schema type, not a value)
   models:
     - alias: match(^[A-Za-z0-9_-]+$)
       ids: str
@@ -73,7 +73,7 @@ schema:
   results_retention_days: int(1,)
   export_retention_days: int(0,)
   time_default_tz: str
-  https_proxy: str?
+  https_proxy: password?
   url_input: bool
   max_scan_bytes: int(1,)?
   max_extract_chunk_bytes: int(1,)?

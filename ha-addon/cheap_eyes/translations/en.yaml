@@ -4,7 +4,7 @@ configuration:
     description: A dedicated key with its own daily limit on openrouter.ai; that limit is the real spending ceiling.
   http_token:
     name: HTTP token
-    description: Empty = generated on the first start, written here and shown in the log once; clear it for a new one. Your own value needs at least 32 characters. The connector URL is https://<host>/private_<token>/mcp; anyone with it can use the server.
+    description: Hidden by default. Use the eye icon to reveal and copy it. Empty = generated on the first start, written here and shown in the log once; clear it for a new one. Your own value needs at least 32 characters. The connector URL is https://<host>/private_<token>/mcp; anyone with it can use the server.
   models:
     name: Models
     description: Empty = the server picks models on the first job (cheapest that pass a test job, within the price cap) and pins them. Or aliases for OpenRouter model ids; the server uses the first id of an alias that is usable and falls back to the next.

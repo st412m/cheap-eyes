@@ -14,7 +14,7 @@ This page covers running the app. The full reference is on GitHub:
 2. Start the app. With `http_token` empty, it generates a token, writes it into the
    `http_token` option and prints the connector path once in the log.
 3. Copy the connector path from the log, or the token from the Configuration tab, into
-   your client (below).
+   your client (below). The token is hidden in the tab. Use the eye icon to reveal it.
 
 The first model job picks the models: the server tries the cheapest candidates on a
 built-in test job and pins the ones that pass (see [Models](#models-and-guardrails)).

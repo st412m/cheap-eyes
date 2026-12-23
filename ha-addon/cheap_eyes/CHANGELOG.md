@@ -27,6 +27,7 @@
 
 ### Changed
 
+- **The HTTP token and HTTPS proxy URL are hidden in the app configuration.** Use the eye icon to reveal them.
 - **Large extracts are read in pieces of about 180 KB.** Adjust
   `max_extract_chunk_bytes` in the app options if a task needs to connect distant
   parts of a file. The app warns below 10,000 bytes. Merged results omit quotes of
